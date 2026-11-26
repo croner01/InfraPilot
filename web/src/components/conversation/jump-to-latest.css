@@ -1,8 +1,9 @@
 /* 「回到最新」浮标：固定在正文右下角，与输入框保持距离，不遮挡最后一行 */
 .ui-jump-latest {
   position: absolute;
-  right: 24px;
-  bottom: 16px;
+  left: 50%;
+  transform: translateX(-50%);
+  bottom: 10px;
   z-index: 6;
   display: inline-flex;
   align-items: center;
@@ -22,7 +23,7 @@
 .ui-jump-latest:hover {
   color: var(--text);
   border-color: var(--accent);
-  transform: translateY(-1px);
+  transform: translateX(-50%) translateY(-1px);
 }
 .ui-jump-latest__icon {
   font-size: 13px;

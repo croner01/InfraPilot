@@ -445,3 +445,22 @@
   font-size: 11px;
   font-variant-numeric: tabular-nums;
 }
+
+/* ===== 工具调用摘要行（L1）=====
+   原始 JSON 不再占正文：默认只显示这一行摘要，点开才看「原始返回」。 */
+.ui-toolcard__summary {
+  padding: 0 14px 10px 41px;
+  margin-top: -2px;
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--text-2);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ui-toolcard__summary--fail {
+  color: #b91c1c;
+}
+.ui-toolgroup__body .ui-toolcard__summary {
+  padding-left: 14px;
+}

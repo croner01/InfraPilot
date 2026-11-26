@@ -653,7 +653,7 @@
 .ui-hyp__head {
   width: 100%;
   display: grid;
-  grid-template-columns: auto 1fr auto auto auto;
+  grid-template-columns: auto 1fr auto auto;
   align-items: center;
   gap: 6px;
   padding: 7px 8px;
@@ -682,9 +682,11 @@
   font-size: 12px;
   line-height: 1.45;
   color: var(--text);
+  /* 假设陈述是这一段最该读全的信息：两行截断，而不是一行省略号 */
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
   overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 .ui-hyp--ruled .ui-hyp__text {
   text-decoration: line-through;
@@ -704,11 +706,11 @@
 .ui-hyp__status--ruled {
   color: var(--text-3);
 }
-.ui-hyp__meta {
+.ui-hyp__body-meta {
   font-family: var(--font-mono);
   font-size: 10px;
   color: var(--text-3);
-  white-space: nowrap;
+  margin-bottom: 4px;
 }
 .ui-hyp__caret {
   font-size: 9px;

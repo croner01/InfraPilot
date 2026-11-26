@@ -35,6 +35,7 @@ describe('ToolCallCard', () => {
     durationMs: 240,
     args: { name: 'order-api', namespace: 'default' },
     resultText: '{"restarts":6}',
+    resultSummary: '重启 6',
   }
 
   it('renders inline args, risk badge and duration', () => {
@@ -45,13 +46,23 @@ describe('ToolCallCard', () => {
     expect(screen.getByText('240ms')).toBeInTheDocument()
   })
 
-  it('expands to reveal args and result', async () => {
+  it('shows a one-line summary and keeps raw output behind a toggle', async () => {
     render(<ToolCallCard item={item} />)
-    expect(screen.getByText('入参')).toBeInTheDocument()
-    expect(screen.getByText(/restarts/)).toBeInTheDocument()
-    // 默认展开（对齐原型），点击后收起
-    await userEvent.setup().click(screen.getByRole('button', { name: /k8s\.get_pod_status/ }))
+    // 摘要始终可见，原始 JSON 不占正文
+    expect(screen.getByText('重启 6')).toBeInTheDocument()
     expect(screen.queryByText('入参')).not.toBeInTheDocument()
+    expect(screen.queryByText(/restarts/)).not.toBeInTheDocument()
+    // 点开后才能看到入参与原始返回
+    await userEvent.setup().click(screen.getByRole('button', { name: /k8s\.get_pod_status/ }))
+    expect(screen.getByText('入参')).toBeInTheDocument()
+    expect(screen.getByText('原始返回')).toBeInTheDocument()
+    expect(screen.getByText(/restarts/)).toBeInTheDocument()
+  })
+
+  it('expands failed calls by default so the error is not hidden', () => {
+    render(<ToolCallCard item={{ ...item, status: 'fail', resultSummary: '节点 NotReady' }} />)
+    expect(screen.getByText('原始返回 · 执行失败')).toBeInTheDocument()
+    expect(screen.getByText('节点 NotReady')).toBeInTheDocument()
   })
 })
 

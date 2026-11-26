@@ -152,4 +152,21 @@ describe('ExecutionTrackPanel', () => {
     // 有 plan 时不再重复渲染固定 4 步里程碑
     expect(screen.queryByText('执行里程碑')).not.toBeInTheDocument()
   })
+
+  it('treats a long approval wait as waiting for a human, not as stalled', () => {
+    const stale = [ev('s1', 'user_message', { message: '排查' }, new Date(Date.now() - 300_000).toISOString())]
+    render(
+      <ExecutionTrackPanel
+        events={stale}
+        running
+        session={{ ...session, status: 'awaiting_approval', rootCause: undefined }}
+        onAbort={() => {
+          throw new Error('等待审批时不该出现中止入口')
+        }}
+      />,
+    )
+    expect(screen.getByText(/等待人工审批/)).toBeInTheDocument()
+    expect(screen.queryByText(/无新输出/)).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: '中止' })).not.toBeInTheDocument()
+  })
 })

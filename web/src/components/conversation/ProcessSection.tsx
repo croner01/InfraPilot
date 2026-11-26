@@ -16,6 +16,8 @@ export type ProcessItem = {
   args?: Record<string, unknown>
   /** 工具输出（展开查看：数据/stdout/错误） */
   resultText?: string
+  /** 工具输出摘要（L1，始终显示一行；原始返回折叠在 L2） */
+  resultSummary?: string
   /** 风险等级（readonly / low / medium / high / critical） */
   riskLevel?: string
   /** 耗时（毫秒） */
@@ -120,7 +122,8 @@ export function ThinkCard({
 
 /** Cortex 风格工具卡：技能名 + 内联参数 + 风险徽章 + 耗时，入参与结果默认展开（对齐原型） */
 export function ToolCallCard({ item }: { item: ProcessItem }) {
-  const [expanded, setExpanded] = useState(true)
+  // 默认收起：一次只读调用只留一行「名字 + 耗时 + 摘要」，失败才自动展开
+  const [expanded, setExpanded] = useState(item.status === 'fail')
   const argsText = item.args && Object.keys(item.args).length > 0 ? JSON.stringify(item.args, null, 2) : null
   const hasBody = Boolean(argsText || item.resultText)
   const argsInline = summarizeArgs(item.args)
@@ -156,6 +159,11 @@ export function ToolCallCard({ item }: { item: ProcessItem }) {
           {hasBody && <span className="ui-toolcard__caret">{expanded ? '▾' : '▸'}</span>}
         </span>
       </div>
+      {item.resultSummary && (
+        <div className={`ui-toolcard__summary${item.status === 'fail' ? ' ui-toolcard__summary--fail' : ''}`}>
+          {item.resultSummary}
+        </div>
+      )}
       {expanded && hasBody && (
         <div className="ui-toolcard__body">
           {argsText && (
@@ -167,7 +175,7 @@ export function ToolCallCard({ item }: { item: ProcessItem }) {
           {item.resultText && (
             <div className="ui-toolcard__section">
               <div className="ui-toolcard__section-label">
-                结果{item.status === 'fail' ? ' · 执行失败' : ''}
+                原始返回{item.status === 'fail' ? ' · 执行失败' : ''}
               </div>
               <pre className={`ui-toolcard__code${item.status === 'fail' ? ' ui-toolcard__code--error' : ''}`}>
                 {item.resultText}

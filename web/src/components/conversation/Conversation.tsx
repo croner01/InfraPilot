@@ -12,6 +12,7 @@ import {
 } from './ProcessSection.js'
 import { StreamStatusLine } from './StreamStatusLine.js'
 import { classifyThinkKind, followupFlags } from './thinking.js'
+import { summarizeToolResult } from '../../lib/tool-summary.js'
 import './conversation.css'
 
 const PROCESS_TYPES = new Set(['tool_call_start', 'tool_call_result', 'evidence_added', 'evidence_gap_probe'])
@@ -392,6 +393,7 @@ function toProcessItem(event: TimelineEvent): ProcessItem {
       }
     case 'tool_call_result': {
       const ok = Boolean(p.result?.success)
+      const summary = summarizeToolResult(p.result?.data ?? p.result?.stdout)
       return {
         key: event.id,
         icon: 'tool',
@@ -402,6 +404,7 @@ function toProcessItem(event: TimelineEvent): ProcessItem {
         riskLevel: p.risk?.level,
         args: p.args,
         resultText: resultToText(p.result),
+        resultSummary: summary?.headline,
         time: formatClock(event.timestamp),
       }
     }

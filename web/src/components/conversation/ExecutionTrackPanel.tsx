@@ -81,7 +81,9 @@ function clock(iso: string): string {
 }
 
 function fmtDuration(ms: number): string {
-  const total = Math.max(0, Math.round(ms / 1000))
+  const value = Math.max(0, ms)
+  if (value < 1000) return `${Math.round(value)}ms`
+  const total = Math.round(value / 1000)
   if (total < 60) return `${total}s`
   const minutes = Math.floor(total / 60)
   const seconds = total % 60
@@ -331,15 +333,15 @@ function HypothesisSection({
                 <span className="ui-hyp__dot" aria-hidden />
                 <span className="ui-hyp__text">{hypothesis.statement}</span>
                 <span className={`ui-hyp__status ui-hyp__status--${tone}`}>{statusText}</span>
-                <span className="ui-hyp__meta">
-                  H{index + 1} · 证据 {refs.length}
-                </span>
                 <span className="ui-hyp__caret" aria-hidden>
                   {expanded ? '▾' : '▸'}
                 </span>
               </button>
               {expanded && (
                 <div className="ui-hyp__body">
+                  <div className="ui-hyp__body-meta">
+                    H{index + 1} · 支撑证据 {refs.length} 条
+                  </div>
                   {refs.length === 0 ? (
                     <div className="ui-track__hint">还没有挂到该假设的证据</div>
                   ) : (
@@ -538,15 +540,18 @@ export function ExecutionTrackPanel({
   const plan = session?.plan ?? []
 
   const now = useTick(running)
+  const status = session?.status
   const startedAt = events[0]?.timestamp ? new Date(events[0].timestamp).getTime() : undefined
   const lastAt = events[events.length - 1]?.timestamp
     ? new Date(events[events.length - 1].timestamp).getTime()
     : undefined
   const elapsedMs = startedAt ? now - startedAt : 0
   const idleMs = lastAt ? now - lastAt : 0
-  const stalled = running && idleMs > STALL_THRESHOLD_MS
+  // 等待人工审批时没有新事件是正常的（阻塞在人而不是卡死），不要误判为停滞
+  const waitingHuman = status === 'awaiting_approval'
+  const stalled = running && !waitingHuman && idleMs > STALL_THRESHOLD_MS
+  const activeAfterStart = elapsedMs - idleMs > 1500
 
-  const status = session?.status
   const tone = (status && STATUS_TONE[status]) ?? 'idle'
   const finished = status === 'concluded' || status === 'closed'
   const writeCount = trace.filter((item) => (item.risk ?? 'readonly') !== 'readonly').length
@@ -602,13 +607,27 @@ export function ExecutionTrackPanel({
           )}
         </div>
 
-        {/* 会话在跑时给「还活着」的证据：已运行多久、上次活动多久前；超过阈值转为停滞提示 */}
-        {running && (
+        {/* 说话的不是「在跑」而是「在等人」：审批等待单独给文案，别混进停滞判定 */}
+        {running && waitingHuman && (
+          <div className="ui-track__liveness">
+            <span className="ui-track__liveness-text">
+              等待人工审批
+              <span className="ui-track__status-sep">·</span>已等待 {fmtDuration(idleMs)}
+            </span>
+          </div>
+        )}
+
+        {/* 会话在跑时给「还活着」的证据：已运行多久、上次输出多久前；超过阈值转为停滞提示 */}
+        {running && !waitingHuman && (
           <div className={`ui-track__liveness${stalled ? ' ui-track__liveness--stall' : ''}`}>
             <span className="ui-track__liveness-text">
               已运行 {fmtDuration(elapsedMs)}
               <span className="ui-track__status-sep">·</span>
-              {stalled ? `${fmtDuration(idleMs)} 无新输出` : `上次活动 ${fmtDuration(idleMs)} 前`}
+              {stalled
+                ? `已 ${fmtDuration(idleMs)} 无新输出`
+                : activeAfterStart
+                  ? `上次输出 ${fmtDuration(idleMs)} 前`
+                  : '等待首个输出'}
             </span>
             {stalled && onAbort && (
               <button type="button" className="ui-track__abort" onClick={onAbort} disabled={aborting}>
