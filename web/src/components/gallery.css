@@ -291,13 +291,13 @@
   }
 }
 
-/* 底部自由提问条：对齐参考图的「直接提问」交互，固定在广场内容流末尾 */
+/* 底部自由提问条：对齐参考图的「直接提问」交互，滚动时吸底 */
 .gallery__ask {
   position: sticky;
-  bottom: -40px;
+  bottom: 0;
   margin-top: 20px;
-  padding: 14px 0 6px;
-  background: linear-gradient(to bottom, transparent, var(--bg) 34%);
+  padding: 12px 0 8px;
+  background: linear-gradient(to bottom, transparent, var(--bg) 30%);
 }
 .gallery__ask-box {
   display: flex;
