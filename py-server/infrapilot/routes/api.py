@@ -382,16 +382,54 @@ async def decide_approval(approval_id: str, payload: dict[str, Any] = Body(defau
     body = payload or {}
     approved = bool(body.get("approved"))
     approved_by = body.get("approvedBy") or "demo-user"
-    db.decide_approval(approval_id, "approved" if approved else "rejected", approved_by)
+
+    outcome = db.cast_approval_vote(approval_id, approved_by, approved)
+    if outcome.get("missing"):
+        raise HTTPException(status_code=404, detail="审批记录不存在")
+
     approval = db.get_approval(approval_id)
-    if approval and approval["decision"] == "approved":
+    if approval is None:
+        raise HTTPException(status_code=404, detail="审批记录不存在")
+
+    if outcome.get("alreadyDecided"):
+        # 重复点击 / 第二位审批人在决策已生效后才提交：不重复广播、不重复触发恢复
+        return {"ok": True, "resumed": False, "pending": False, "decision": outcome["decision"], "duplicate": True}
+
+    # 票型广播：双人审批时第一名审批人提交后卡片要能实时显示「1/2」，而不必刷新会话
+    sessions.emit_event(
+        approval["session_id"],
+        "approval_vote",
+        {
+            "approvalId": approval_id,
+            "decision": outcome["decision"],
+            "approvedBy": approved_by,
+            "approvedVotes": outcome["approvedVotes"],
+            "requiredApprovals": outcome["required"],
+            "voters": outcome["voters"],
+        },
+    )
+
+    if outcome["decision"] == "pending":
+        # 票数未凑齐：审批记录保持 pending，会话继续停在 awaiting_approval，等待下一位审批人
+        return {
+            "ok": True,
+            "resumed": False,
+            "pending": True,
+            "approvedVotes": outcome["approvedVotes"],
+            "requiredApprovals": outcome["required"],
+            "voters": outcome["voters"],
+        }
+
+    if outcome["decision"] == "approved":
         target = sessions.get_session(approval["session_id"])
         if target is None or target.status not in sessions.RUNNING_STATUSES:
             # 会话已被中断/关闭：审批不再触发恢复执行
             db.decide_approval(approval_id, "rejected", "session-canceled")
-            return {"ok": True, "resumed": False}
+            return {"ok": True, "resumed": False, "pending": False, "decision": "rejected"}
         asyncio.create_task(_safe_resume(approval["session_id"], approval_id))
-    return {"ok": True, "resumed": True}
+        return {"ok": True, "resumed": True, "pending": False, "decision": "approved"}
+
+    return {"ok": True, "resumed": False, "pending": False, "decision": "rejected"}
 
 
 async def _safe_resume(session_id: str, approval_id: str) -> None:

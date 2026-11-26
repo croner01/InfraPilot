@@ -80,4 +80,6 @@ K8s 生产部署（Python 镜像 + `/var/log/pods` 挂载 + mcp-agent DaemonSet�
 - ✅ 全量审计日志（工具/参数/风险等级/审批人/结果）落盘 SQLite
 - ✅ 敏感信息脱敏层（`py-server/infrapilot/redact.py`）
 - ✅ 不可信数据显式标注（`<tool_result trust_level="untrusted_data">`），防 Prompt Injection
-- ⏳ 双人审批、Dry-run 沙箱 —— 设计已在文档中，未实现
+- ✅ 双人审批（critical 级）：`required_approvals=2`，需两名不同审批人分别批准；同一人重复批准不累计票数，
+  任一审批人拒绝立即终止；Command Gateway 执行前直接数票，不信任 `decision` 字段
+- ⏳ Dry-run 沙箱 —— 设计已在文档中，未实现

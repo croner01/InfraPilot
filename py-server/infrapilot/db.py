@@ -58,7 +58,16 @@ CREATE TABLE IF NOT EXISTS approvals (
   decision TEXT NOT NULL DEFAULT 'pending',
   requested_at TEXT NOT NULL,
   decided_at TEXT,
-  decided_by TEXT
+  decided_by TEXT,
+  required_approvals INTEGER NOT NULL DEFAULT 1
+);
+
+CREATE TABLE IF NOT EXISTS approval_votes (
+  approval_id TEXT NOT NULL,
+  voter TEXT NOT NULL,
+  decision TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  PRIMARY KEY (approval_id, voter)
 );
 
 CREATE TABLE IF NOT EXISTS incident_cases (
@@ -242,6 +251,8 @@ def init_db() -> None:
         _add_column_if_missing("sessions", "user_id", "TEXT")
         _add_column_if_missing("audit_log", "user_id", "TEXT")
         _add_column_if_missing("approvals", "user_id", "TEXT")
+        # 双人审批：required_approvals=2 时需两名不同审批人各自批准才放行
+        _add_column_if_missing("approvals", "required_approvals", "INTEGER NOT NULL DEFAULT 1")
         for col, ddl in [
             ("source_type", "TEXT"),
             ("fingerprint", "TEXT"),
@@ -387,8 +398,9 @@ def insert_approval(row: dict[str, Any]) -> None:
 
     execute(
         """INSERT INTO approvals
-           (id, session_id, skill, tool, args, args_hash, risk_level, diff_preview, decision, requested_at)
-           VALUES (?,?,?,?,?,?,?,?, 'pending', ?)""",
+           (id, session_id, skill, tool, args, args_hash, risk_level, diff_preview,
+            decision, requested_at, required_approvals)
+           VALUES (?,?,?,?,?,?,?,?, 'pending', ?, ?)""",
         (
             row["id"],
             row["sessionId"],
@@ -399,6 +411,7 @@ def insert_approval(row: dict[str, Any]) -> None:
             row["riskLevel"],
             row.get("diffPreview") or "",
             now_iso(),
+            int(row.get("requiredApprovals") or 1),
         ),
     )
 
@@ -410,6 +423,87 @@ def decide_approval(approval_id: str, decision: str, decided_by: str) -> None:
         "UPDATE approvals SET decision=?, decided_at=?, decided_by=? WHERE id=?",
         (decision, now_iso(), decided_by, approval_id),
     )
+
+
+def get_approval_votes(approval_id: str) -> list[dict[str, Any]]:
+    rows = query_all(
+        "SELECT voter, decision, created_at FROM approval_votes WHERE approval_id = ? ORDER BY created_at",
+        (approval_id,),
+    )
+    return [dict(row) for row in rows]
+
+
+def cast_approval_vote(approval_id: str, voter: str, approved: bool) -> dict[str, Any]:
+    """记录一次人工审批票，返回票型与最终状态。
+
+    规则:
+    - 一票否决: 任一审批人拒绝即立刻 rejected, 不再等其他人（安全优先于凑票数）;
+    - 同一审批人重复提交只更新票型, 不重复计票（不能自己批准两次凑够两人）;
+    - 批准票数达到 required_approvals(默认 1, critical 级为 2) 才置为 approved。
+    """
+    from .util import now_iso
+
+    voter = (voter or "").strip() or "anonymous"
+    with _lock:
+        row = conn.execute("SELECT * FROM approvals WHERE id = ?", (approval_id,)).fetchone()
+        if row is None:
+            return {"approvalId": approval_id, "missing": True}
+        approval = dict(row)
+        required = int(approval.get("required_approvals") or 1)
+
+        if approval["decision"] != "pending":
+            votes = [dict(v) for v in conn.execute(
+                "SELECT voter, decision FROM approval_votes WHERE approval_id = ?", (approval_id,)
+            ).fetchall()]
+            return {
+                "approvalId": approval_id,
+                "decision": approval["decision"],
+                "required": required,
+                "approvedVotes": sum(1 for v in votes if v["decision"] == "approved"),
+                "voters": [v["voter"] for v in votes],
+                "alreadyDecided": True,
+                "pending": False,
+            }
+
+        prior_row = conn.execute(
+            "SELECT decision FROM approval_votes WHERE approval_id = ? AND voter = ?", (approval_id, voter)
+        ).fetchone()
+        new_decision = "approved" if approved else "rejected"
+        duplicate = prior_row is not None and prior_row["decision"] == new_decision
+
+        conn.execute(
+            "INSERT INTO approval_votes (approval_id, voter, decision, created_at) VALUES (?,?,?,?) "
+            "ON CONFLICT(approval_id, voter) DO UPDATE SET decision=excluded.decision, created_at=excluded.created_at",
+            (approval_id, voter, new_decision, now_iso()),
+        )
+        votes = [dict(v) for v in conn.execute(
+            "SELECT voter, decision FROM approval_votes WHERE approval_id = ?", (approval_id,)
+        ).fetchall()]
+        approvers = [v["voter"] for v in votes if v["decision"] == "approved"]
+        rejecters = [v["voter"] for v in votes if v["decision"] == "rejected"]
+
+        decision = "pending"
+        if rejecters:
+            decision = "rejected"
+        elif len(approvers) >= required:
+            decision = "approved"
+
+        if decision != "pending":
+            conn.execute(
+                "UPDATE approvals SET decision=?, decided_at=?, decided_by=? WHERE id=?",
+                (decision, now_iso(), ", ".join(sorted(set(approvers or rejecters))), approval_id),
+            )
+        conn.commit()
+
+    return {
+        "approvalId": approval_id,
+        "decision": decision,
+        "required": required,
+        "approvedVotes": len(approvers),
+        "voters": sorted(set(approvers + rejecters)),
+        "pending": decision == "pending",
+        "duplicate": duplicate,
+    }
 
 
 def get_approval(approval_id: str) -> Optional[dict[str, Any]]:

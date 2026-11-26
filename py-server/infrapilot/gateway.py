@@ -31,6 +31,25 @@ async def execute_tool_call(
         if approval is None:
             return _reject(pending, session_id, caller_agent, approved_by, started_at, start, "审批记录不存在，已拒绝执行")
         if approval["decision"] != "approved":
+            # 双人审批未凑齐票时 decision 仍是 pending，直接说清「还差几人」比回一句「状态为 pending」有用
+            if pending.risk.requiresTwoPerson and approval["decision"] == "pending":
+                required = int(approval.get("required_approvals") or 2)
+                done = len(
+                    {
+                        vote["voter"]
+                        for vote in db.get_approval_votes(pending.approvalId)
+                        if vote["decision"] == "approved"
+                    }
+                )
+                return _reject(
+                    pending,
+                    session_id,
+                    caller_agent,
+                    approved_by,
+                    started_at,
+                    start,
+                    f"该操作需 {required} 人分别批准，当前仅 {done} 人批准，已拒绝执行",
+                )
             return _reject(
                 pending,
                 session_id,
@@ -51,6 +70,25 @@ async def execute_tool_call(
                 start,
                 "审批令牌与当前命令参数不匹配，可能存在篡改，已拒绝执行",
             )
+        # 双人审批的二次校验：不信任 decision 字段，直接数票。
+        # 审批表可能被历史数据/人工改库置成 approved，此处是执行前最后一道闸门。
+        if pending.risk.requiresTwoPerson:
+            required = int(approval.get("required_approvals") or 2)
+            approvers = {
+                vote["voter"]
+                for vote in db.get_approval_votes(pending.approvalId)
+                if vote["decision"] == "approved"
+            }
+            if len(approvers) < required:
+                return _reject(
+                    pending,
+                    session_id,
+                    caller_agent,
+                    approved_by,
+                    started_at,
+                    start,
+                    f"该操作需 {required} 人分别批准，当前仅 {len(approvers)} 人批准，已拒绝执行",
+                )
 
     result = await skills.dispatch(pending.skill, pending.tool, pending.args)
     if result.success and result.data is not None:

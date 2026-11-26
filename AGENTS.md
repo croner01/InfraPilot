@@ -38,6 +38,7 @@ Root has no `package.json` (only an empty lockfile) — run npm commands inside 
 ## Skill/tool registration and the gateway
 
 - All tool execution goes through the Command Gateway. Agent code must never call skill execute functions directly; `medium`+ risk tools require recorded approval (argsHash anti-tamper + full audit log), readonly/low auto-execute.
+- `critical` risk additionally requires **two-person approval**: `approvals.required_approvals=2`, votes live in `approval_votes` (PK `approval_id+voter`, so the same user cannot approve twice). `POST /api/approvals/:id/decide` returns `pending:true` until quorum, and the gateway re-counts votes before executing rather than trusting `approvals.decision`.
 - Adding a tool: `TOOLS: list[ToolDef]` + `async def execute(tool, args)` in `py-server/infrapilot/skills/<name>.py`, registered in `infrapilot/skills/__init__.py` `_MODULES` (key = skill name). Policy engine/gateway pick up risk automatically. Naming: `{skill}__{tool}`.
 - New tool outputs must follow `docs/tool-output-guidelines.md` hard rules: summary counters first, truncate large lists with `truncated:true`, never merge distinct failure states (Evicted/OOMKilled/… ) into one status, never return an empty success for "nothing found" — emit `note`/`error`.
 

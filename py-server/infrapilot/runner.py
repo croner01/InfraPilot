@@ -763,6 +763,7 @@ async def run_agent_step(
                 args=args,
                 risk=risk,
                 diffPreview=render_diff_preview(skill, tool, args) if risk.requiresApproval else None,
+                requiredApprovals=2 if risk.requiresTwoPerson else 1,
             )
 
             update_session(session_id, lambda s, p=pending: s.pendingToolCalls.append(p))
@@ -782,6 +783,9 @@ async def run_agent_step(
                 args_hash = compute_args_hash(skill, tool, args)
                 pending.approvalId = approval_id
                 pending.argsHash = args_hash
+                # 双人审批：critical 级要求两名不同审批人各自批准（见 policy.requiresTwoPerson）。
+                # 该字段落库而非仅存内存，审批中断/恢复后仍能按同一要求校验。
+                required_approvals = 2 if risk.requiresTwoPerson else 1
                 db.insert_approval(
                     {
                         "id": approval_id,
@@ -792,6 +796,7 @@ async def run_agent_step(
                         "argsHash": args_hash,
                         "riskLevel": risk.level,
                         "diffPreview": pending.diffPreview or "",
+                        "requiredApprovals": required_approvals,
                     }
                 )
                 if allowlisted:
@@ -822,6 +827,8 @@ async def run_agent_step(
                             "args": args,
                             "risk": risk.model_dump(),
                             "diffPreview": pending.diffPreview,
+                            "requiredApprovals": required_approvals,
+                            "approvedVotes": 0,
                         },
                     )
                     checkpoint.status = "awaiting_approval"

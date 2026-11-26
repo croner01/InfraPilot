@@ -96,6 +96,9 @@ class PendingToolCall(Base):
     approved: Optional[bool] = None
     rejected: Optional[bool] = None
     argsHash: Optional[str] = None
+    # 双人审批：需要几名不同审批人批准（1=单人，2=critical 需双人）；approvedVotes 供前端显示 1/2
+    requiredApprovals: int = 1
+    approvedVotes: int = 0
 
 
 class ExecutedToolCall(PendingToolCall):
