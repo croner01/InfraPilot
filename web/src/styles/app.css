@@ -3753,3 +3753,9 @@ body {
   color: var(--text-tertiary, #8a93a6);
   margin-left: auto;
 }
+
+/* 审批已超时：后端会自动拒绝，这里只做视觉强调 */
+.approval-card__timer--expired {
+  color: var(--accent-danger);
+  font-weight: 600;
+}

@@ -266,7 +266,7 @@ export default function App() {
         // 切换会话时旧连接可能仍有迟到事件，按 sessionId 丢弃，避免串场
         if (data.sessionId && data.sessionId !== currentId) return;
         setEvents((prev) => [...prev, data]);
-        if (["status", "done", "error", "rca_conclusion", "approval_request", "plan_update", "remediation_plan"].includes(data.type)) {
+        if (["status", "done", "error", "rca_conclusion", "approval_request", "approval_expired", "plan_update", "remediation_plan"].includes(data.type)) {
           refreshSessions();
         }
       } catch {
@@ -1086,11 +1086,25 @@ function EventCard({
           requestedAt={event.timestamp}
           requiredApprovals={p.requiredApprovals}
           approvedVotes={p.approvedVotes}
+          expiresAt={p.expiresAt}
           onApprove={() => onApprove(p.approvalId, true)}
           onReject={() => onApprove(p.approvalId, false)}
           onAlwaysAllow={() => onAlwaysAllow(p.skill, p.tool)}
           allowed={allowlist.has(`${p.skill}.${p.tool}`)}
         />
+      );
+    case "approval_expired":
+      return (
+        <div className="timeline-item timeline-item--status">
+          <div className="timeline-item__icon">⌛</div>
+          <div className="timeline-item__body">
+            <div className="timeline-item__title">审批超时</div>
+            <div className="timeline-item__text">
+              {p.skill}.{p.tool} 超过有效期仍未处理，已自动拒绝执行；如需继续请重新发起。
+            </div>
+          </div>
+          <div className="timeline-item__time">{formatTime(event.timestamp)}</div>
+        </div>
       );
     case "approval_vote":
       return (
@@ -1187,6 +1201,7 @@ function ApprovalCard({
   requestedAt,
   requiredApprovals,
   approvedVotes,
+  expiresAt,
   onApprove,
   onReject,
   onAlwaysAllow,
@@ -1201,6 +1216,7 @@ function ApprovalCard({
   requestedAt?: string;
   requiredApprovals?: number;
   approvedVotes?: number;
+  expiresAt?: string;
   onApprove: () => void;
   onReject: () => void;
   onAlwaysAllow: () => void;
@@ -1211,6 +1227,9 @@ function ApprovalCard({
   const required = requiredApprovals ?? 1;
   const twoPerson = required > 1;
   const votes = approvedVotes ?? 0;
+  const expiresIn = useRemainingSeconds(expiresAt);
+  // 超过有效期后后端会自动拒绝，按钮置灰避免用户白点
+  const expired = expiresIn !== null && expiresIn <= 0;
 
   const submit = (approve: boolean) => {
     setVoted(true);
@@ -1232,6 +1251,11 @@ function ApprovalCard({
           </span>
         )}
         {requestedAt && <span className="approval-card__timer">已等待 {elapsed} 秒</span>}
+        {expiresIn !== null && (
+          <span className={`approval-card__timer${expired ? " approval-card__timer--expired" : ""}`}>
+            {expired ? "已超时" : `剩余 ${formatRemaining(expiresIn)}`}
+          </span>
+        )}
       </div>
       <div className="approval-card__body">
         <div className="approval-card__tool">
@@ -1260,10 +1284,10 @@ function ApprovalCard({
               : "批准后自动执行并回读验证"}
         </span>
         <span className="composer__spacer" />
-        <button className="btn btn--danger" onClick={() => submit(false)} disabled={voted}>
+        <button className="btn btn--danger" onClick={() => submit(false)} disabled={voted || expired}>
           拒绝
         </button>
-        <button className="btn btn--approve" onClick={() => submit(true)} disabled={voted}>
+        <button className="btn btn--approve" onClick={() => submit(true)} disabled={voted || expired}>
           {voted ? "已提交" : twoPerson ? `批准（${votes + 1}/${required}）` : "批准执行"}
         </button>
         {risk?.level === "medium" && (
@@ -1282,6 +1306,29 @@ function ApprovalCard({
 }
 
 /** 审批卡「已等待 N 秒」实时计时（对齐原型 approval__timer） */
+/** 审批剩余有效期（秒），null 表示后端未给过期时间 */
+function useRemainingSeconds(expiresAt?: string): number | null {
+  const calc = () =>
+    expiresAt ? Math.round((new Date(expiresAt).getTime() - Date.now()) / 1000) : null;
+  const [left, setLeft] = useState<number | null>(calc);
+  useEffect(() => {
+    if (!expiresAt) return;
+    setLeft(calc);
+    const timer = setInterval(() => setLeft(calc), 1000);
+    return () => clearInterval(timer);
+  }, [expiresAt]);
+  return left;
+}
+
+/** 秒 -> 人类可读的剩余时长（超过 1 分钟只说分钟，便于一眼扫过） */
+function formatRemaining(seconds: number): string {
+  if (seconds >= 60) {
+    const minutes = Math.ceil(seconds / 60);
+    return `${minutes} 分钟`;
+  }
+  return `${Math.max(0, seconds)} 秒`;
+}
+
 function useApprovalElapsed(requestedAt?: string): number {
   const calc = () => (requestedAt ? Math.max(0, Math.round((Date.now() - new Date(requestedAt).getTime()) / 1000)) : 0);
   const [elapsed, setElapsed] = useState(calc);
