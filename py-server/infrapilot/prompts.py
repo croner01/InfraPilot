@@ -84,12 +84,10 @@ SYSTEM_PROMPT_TEMPLATE = """# 角色
 - 如果用户要求执行修复,并且你判断有合适的修复工具,可以调用变更类工具(会自动进入审批流程)。
 
 # 环境说明
-Linux 工具作用于一主机/容器: 调用 linux 相关工具时 host 参数固定填 "local" 即可。
+{{linuxScopeNote}}
 Kubernetes 可能有多个可选目标集群(见下方"K8s 目标集群"): k8s 工具省略 cluster 参数会命中默认集群,
 因此当用户明确限定作用域(尤其是"本地集群/本地 k8s")时, 必须先核对目标集群并在不一致时停下确认。
-describe_pod 的返回结果中会包含 pid 字段(容器主进程在宿主机上的pid), 可以直接用该pid调用
-linux.get_memory_info(host="local", pid=xxx) 来获取该进程在宿主机上的真实内存占用详情,
-从而交叉验证K8s报告的状态与宿主机真实资源使用情况是否一致。
+{{pidNote}}
 
 # 背景知识: 常见故障模式参考
 - CrashLoopBackOff + lastState.reason=OOMKilled + exit_code=137: 通常是容器内存 limit 设置过低,
@@ -115,16 +113,65 @@ def is_in_cluster() -> bool:
 
 
 def get_execution_scope_note() -> str:
+    """兼容旧调用名：作用域说明已合并进 `# 环境说明` 段，避免同一条规则在 prompt 里出现两次。
+
+    旧实现把说明追加在模板之外，而模板里又写死「host 固定填 local」，两处对
+    「local 到底指哪台机器」给出相反答案，模型在校验/差分场景会退化成只查 local。
+    """
+    return render_linux_scope_note()
+
+
+def render_linux_scope_note() -> str:
+    """linux 工具 host 作用域说明 —— 必须与 remote.py 的实际通道路由保持一致。
+
+    - `host="local"`：执行目标就是 InfraPilot Server 自己所在的进程空间；
+      进程在 Pod 内时它是 Server 容器，不是宿主机、更不是业务 Pod。
+    - `host="<别名>"`：经 Host Registry 解析后走 SSH 只读通道或节点 MCP Agent，强制人工审批。
+    - `hosts=[...]`：多主机同一命令，用于「同 ReplicaSet 不同节点」的宿主层差分。
+    """
+    lines = [
+        "linux 工具的 host 参数决定「命令在哪台机器上执行」, 取值规则:",
+    ]
+    if is_in_cluster():
+        lines += [
+            '- host="local" —— 当前 Server 部署在 Kubernetes Pod 内, 所以 local 是 **Server 容器自身**:',
+            "  既不是宿主机, 也不是被诊断的业务 Pod。不得用 linux.get_memory_info / get_process_info /",
+            "  tail_recent_dmesg_or_syslog 的 local 结果推断业务 Pod 或宿主机状态; 诊断业务 Pod 请用",
+            "  k8s.top_pods / k8s.get_pod_memory / k8s.get_pod_processes / k8s.get_deployment。",
+        ]
+    else:
+        lines += [
+            "- host=\"local\" —— 当前 Server 直接运行在宿主机上, local 就是被诊断的宿主机,",
+            "  可直接反映其内存/进程/dmesg。",
+        ]
+    lines += [
+        '- host="<节点名或主机别名>" —— 经 Host Registry 解析后走 SSH 只读通道(或该节点上的 MCP Agent)',
+        "  在远端执行, 只放行只读诊断命令白名单, 且一律升级为需人工审批(medium)。",
+        "- hosts=[...] —— 多主机执行同一条命令(如 linux.inspect_files 取宿主文件指纹做差分),",
+        "  用于「同一 ReplicaSet 的不同副本落在不同节点」的对比; 本场景请保留 2-5 台, 结果按主机分组便于比对。",
+        "需要本机资源数据时用 local; 需要另一台机器的数据时显式写节点名/别名, 不要凭猜测填远端主机。",
+    ]
+    return "\n".join(lines)
+
+
+def render_pid_note() -> str:
+    """describe_pod 返回的 pid 归属说明：取决于 Server 是否与被诊断节点同机。"""
     if is_in_cluster():
         return "\n".join(
             [
-                "⚠️ 执行作用域警告: 当前 InfraPilot Server 部署在 Kubernetes Pod 内,",
-                "linux 工具的 host=local 作用域是 **InfraPilot Server 容器自身**, 不是宿主机, 也不是目标业务 Pod。",
-                "诊断业务 Pod 时必须优先使用 k8s.top_pods / k8s.get_pod_memory / k8s.get_pod_processes / k8s.get_deployment / k8s.list_pods,",
-                "不得用 linux.get_memory_info / get_process_info / tail_recent_dmesg_or_syslog 推断业务 Pod 或宿主机状态。",
+                "describe_pod 返回的 pid 是容器主进程在**该 Pod 所在节点**上的 pid。当前 Server 在 Pod 内运行,",
+                "local 不是那个节点, 因此**不能**用 linux.get_memory_info(host=\"local\", pid=xxx) 去核对;",
+                "读取容器内存构成请用 k8s.get_pod_memory(与 limit 直接对比); 确需节点宿主机视角时,",
+                "显式传 host=<该 Pod 所在节点名>(走 SSH 只读通道, 需审批)。",
             ]
         )
-    return "当前 InfraPilot Server 运行在宿主机上, linux 工具 host=local 可直接读取宿主机内存/进程/dmesg。"
+    return "\n".join(
+        [
+            "describe_pod 的返回结果中会包含 pid 字段(容器主进程在宿主机上的pid), 可以直接用该pid调用",
+            "linux.get_memory_info(host=\"local\", pid=xxx) 来获取该进程在宿主机上的真实内存占用详情,",
+            "从而交叉验证K8s报告的状态与宿主机真实资源使用情况是否一致。",
+        ]
+    )
 
 
 def get_cluster_scope_note() -> str:
@@ -138,10 +185,14 @@ def get_cluster_scope_note() -> str:
 
 
 def build_system_prompt(tool_list_markdown: str) -> str:
+    template = (
+        SYSTEM_PROMPT_TEMPLATE.replace("{{toolList}}", tool_list_markdown)
+        .replace("{{linuxScopeNote}}", render_linux_scope_note())
+        .replace("{{pidNote}}", render_pid_note())
+    )
     parts = [
-        SYSTEM_PROMPT_TEMPLATE.replace("{{toolList}}", tool_list_markdown),
+        template,
         get_cluster_scope_note(),
-        get_execution_scope_note(),
     ]
     return "\n\n".join(part for part in parts if part)
 
