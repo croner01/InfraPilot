@@ -1,5 +1,13 @@
 import { useEffect, useState } from 'react'
-import { artifactDownloadUrl, deleteArtifact, fetchSessionAudit, listArtifacts, type Artifact } from '../../lib/api.js'
+import {
+  artifactDownloadUrl,
+  deleteArtifact,
+  fetchSessionAudit,
+  fetchSessionUsage,
+  listArtifacts,
+  type Artifact,
+  type SessionUsage,
+} from '../../lib/api.js'
 import type { AgentSession, Remediation, TimelineEvent } from '../../lib/types.js'
 import { HypothesisTree } from './HypothesisTree.js'
 import { AuditCallList } from '../conversation/ExecutionTrackPanel.js'
@@ -193,6 +201,134 @@ export function ArtifactsPanel({ sessionId }: { sessionId: string }) {
           </li>
         ))}
       </ul>
+    </div>
+  )
+}
+
+/** 会话指标：token/费用/耗时 + 工具调用风险分布（数据来自 /usage 与审计上下文，不编造） */
+export function MetricsPanel({ session }: { session: AgentSession }) {
+  const [usage, setUsage] = useState<SessionUsage | null>(null)
+
+  useEffect(() => {
+    let active = true
+    fetchSessionUsage(session.id).then((res) => {
+      if (active && res) setUsage(res)
+    })
+    return () => {
+      active = false
+    }
+  }, [session.id])
+
+  const calls = session.executedToolCalls ?? []
+  const byRisk = calls.reduce<Record<string, number>>((acc, call) => {
+    const level = ((call as any).risk?.level as string) ?? 'readonly'
+    acc[level] = (acc[level] ?? 0) + 1
+    return acc
+  }, {})
+  const total = calls.length || 1
+  const failed = calls.filter((c) => c.result && c.result.success === false).length
+  const avgMs = calls.length
+    ? Math.round(calls.reduce((sum, c) => sum + (c.result?.durationMs ?? 0), 0) / calls.length)
+    : 0
+
+  const kpis = [
+    { label: '推理迭代', value: `${session.iteration}/${session.maxIterations}` },
+    { label: '工具调用', value: String(calls.length) },
+    { label: '总 token', value: usage ? usage.totalTokens.toLocaleString('en-US') : '—' },
+    { label: '估算费用', value: usage ? `¥${usage.cost.toFixed(4)}` : '—' },
+    { label: '平均耗时', value: `${avgMs} ms` },
+    { label: '失败调用', value: String(failed) },
+  ]
+
+  return (
+    <div className="ui-panel">
+      <div className="ui-panel__section-title">会话指标</div>
+      <div className="ui-metrics">
+        {kpis.map((kpi) => (
+          <div key={kpi.label} className="ui-metrics__kpi">
+            <span className="ui-metrics__value">{kpi.value}</span>
+            <span className="ui-metrics__label">{kpi.label}</span>
+          </div>
+        ))}
+      </div>
+
+      <div className="ui-panel__section-title">工具调用风险分布</div>
+      {calls.length === 0 ? (
+        <Empty icon="📊" message="尚未产生工具调用" />
+      ) : (
+        <ul className="ui-metrics__bars">
+          {['readonly', 'low', 'medium', 'high', 'critical'].map((level) => {
+            const count = byRisk[level] ?? 0
+            if (count === 0) return null
+            return (
+              <li key={level} className="ui-metrics__bar-row">
+                <span className={`risk-badge risk-badge--${level}`}>{level}</span>
+                <span className="ui-metrics__bar">
+                  <span className={`ui-metrics__bar-fill ui-metrics__bar-fill--${level}`} style={{ width: `${(count / total) * 100}%` }} />
+                </span>
+                <span className="ui-metrics__bar-count">{count}</span>
+              </li>
+            )
+          })}
+        </ul>
+      )}
+      <div className="ui-panel__hint">token 与费用来自 llm_calls 落库记录；风险分布取自 Command Gateway 的执行上下文。</div>
+    </div>
+  )
+}
+
+/** 能力面板：本会话激活的技能、已用工具、审批与白名单状态 */
+export function CapabilitiesPanel({ session, allowlist }: { session: AgentSession; allowlist?: Set<string> }) {
+  const calls = session.executedToolCalls ?? []
+  const skillUsage = calls.reduce<Record<string, number>>((acc, call) => {
+    acc[call.skill] = (acc[call.skill] ?? 0) + 1
+    return acc
+  }, {})
+  const active = session.activeSkills ?? []
+
+  return (
+    <div className="ui-panel">
+      <div className="ui-panel__section-title">本轮激活技能（{active.length}）</div>
+      {active.length === 0 ? (
+        <div className="ui-panel__hint">尚未匹配到 SKILL.md 知识包；技能按 query 相关性自动激活。</div>
+      ) : (
+        <div className="ui-chips">
+          {active.map((name) => (
+            <span key={name} className="ui-chip">
+              {name}
+            </span>
+          ))}
+        </div>
+      )}
+
+      <div className="ui-panel__section-title">已调用技能</div>
+      {Object.keys(skillUsage).length === 0 ? (
+        <Empty icon="🧩" message="本次会话尚未调用工具" />
+      ) : (
+        <ul className="ui-caps">
+          {Object.entries(skillUsage)
+            .sort((a, b) => b[1] - a[1])
+            .map(([skill, count]) => (
+              <li key={skill} className="ui-caps__row">
+                <code className="ui-caps__name">{skill}</code>
+                <span className="ui-caps__count">{count} 次</span>
+              </li>
+            ))}
+        </ul>
+      )}
+
+      <div className="ui-panel__section-title">会话白名单（{allowlist?.size ?? 0}）</div>
+      {!allowlist || allowlist.size === 0 ? (
+        <div className="ui-panel__hint">仅 medium 风险工具可加入白名单；critical 变更始终需要审批。</div>
+      ) : (
+        <div className="ui-chips">
+          {[...allowlist].map((key) => (
+            <span key={key} className="ui-chip ui-chip--success">
+              {key}
+            </span>
+          ))}
+        </div>
+      )}
     </div>
   )
 }

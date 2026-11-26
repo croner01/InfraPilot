@@ -25,7 +25,8 @@ import {
   wsUrl,
 } from "./lib/api.js";
 import type { OnError, SessionAllowEntry } from "./lib/api.js";
-import { ArtifactsPanel, AuditPanel, PlanPanel, RemediationPanel } from "./components/panels/SessionPanels.js";
+import { ArtifactsPanel, AuditPanel, CapabilitiesPanel, MetricsPanel, PlanPanel, RemediationPanel } from "./components/panels/SessionPanels.js";
+import { AppGallery, type AppTemplate } from "./components/AppGallery.js";
 import { KnowledgePage } from "./components/KnowledgePage.js";
 import { TopologyPage } from "./components/TopologyPage.js";
 import { SettingsPage } from "./components/SettingsPage.js";
@@ -93,7 +94,8 @@ export default function App() {
   const [loading, setLoading] = useState(false);
   const [stopping, setStopping] = useState(false);
   const [connected, setConnected] = useState(false);
-  const [currentView, setCurrentView] = useState<ViewKey>(storedUi.currentView ?? "alerts");
+  // 落地页改为「应用广场」：新用户先看到可选的诊断场景，而不是空白的告警列表
+  const [currentView, setCurrentView] = useState<ViewKey>(storedUi.currentView ?? "gallery");
   const [settingsSection, setSettingsSection] = useState<string | null>(null);
   const [toasts, setToasts] = useState<{ id: string; message: string; type: "error" | "success" }[]>([]);
   const [currentUser, setCurrentUser] = useState<CurrentUser | null>(() => loadStoredUser());
@@ -306,6 +308,28 @@ export default function App() {
     setCurrentId(s.id);
   };
 
+  /** 应用广场：用场景模板直接开一次会话（模板只提供 prompt，技能仍由后端按 query 召回） */
+  const handleLaunchTemplate = async (template: AppTemplate) => {
+    const s = await createSession(template.name, (err) => notify(err.message));
+    if (!s) return;
+    await sendMessage(s.id, template.prompt, (err) => notify(err.message));
+    setEvents([]);
+    setCurrentView("sessions");
+    setCurrentId(s.id);
+    await refreshSessions();
+  };
+
+  /** 应用广场自由提问：用输入内容直接开一次会话（标题由后端按首问命名） */
+  const handleAskText = async (text: string) => {
+    const s = await createSession("新的故障排查会话", (err) => notify(err.message));
+    if (!s) return;
+    await sendMessage(s.id, text, (err) => notify(err.message));
+    setEvents([]);
+    setCurrentView("sessions");
+    setCurrentId(s.id);
+    await refreshSessions();
+  };
+
   const handleSelect = async (id: string) => {
     setCurrentId(id);
     // 先清空，避免历史事件返回前串显上一个会话的内容
@@ -371,7 +395,13 @@ export default function App() {
       return;
     }
     const decidedBy = currentUser?.username ?? "demo-user";
-    await decideApproval(approvalId, approved, decidedBy, (err) => notify(err.message));
+    const res = await decideApproval(approvalId, approved, decidedBy, (err) => notify(err.message));
+    if (res?.pending) {
+      // 双人审批：票数未凑齐，会话继续等待，提示还差几位
+      const need = (res.requiredApprovals ?? 2) - (res.approvedVotes ?? 1);
+      notify(`已记录你的批准（${res.approvedVotes}/${res.requiredApprovals}），还需 ${need} 位审批人确认`, "success");
+      void refreshSessions();
+    }
   };
 
   /** 「始终允许」：会话级免审批白名单（仅 medium 风险，写入后端并全程审计）。 */
@@ -610,6 +640,7 @@ export default function App() {
           />
         )}
         <Workspace>
+          {currentView === "gallery" && <AppGallery onLaunch={handleLaunchTemplate} onAsk={handleAskText} />}
           {currentView === "alerts" && (
             <AlertCenter
               alerts={alerts}
@@ -800,7 +831,7 @@ export default function App() {
                 </div>
               </>
             ) : (
-              <EmptyWorkspace onNewSession={handleCreate} />
+              <EmptyWorkspace onNewSession={handleCreate} onOpenGallery={() => setCurrentView("gallery")} />
             ))}
           {currentView === "knowledge" && <KnowledgePage notify={notify} />}
           {currentView === "topology" && <TopologyPage notify={notify} onDiagnose={handleDiagnoseObject} />}
@@ -834,6 +865,7 @@ export default function App() {
               audit: currentSession.executedToolCalls.length,
               plan: currentSession.plan.length,
               remediation: currentSession.remediation?.steps.length,
+              capabilities: currentSession.activeSkills?.length,
             }}
             track={
               <ExecutionTrackPanel
@@ -848,6 +880,8 @@ export default function App() {
             plan={<PlanPanel session={currentSession} onCitationClick={handleCitationClick} />}
             remediation={<RemediationPanel remediation={currentSession.remediation} status={currentSession.status} />}
             artifacts={<ArtifactsPanel sessionId={currentSession.id} />}
+            metrics={<MetricsPanel session={currentSession} />}
+            capabilities={<CapabilitiesPanel session={currentSession} allowlist={sessionAllowlist} />}
           />
         )}
       </div>
@@ -1028,11 +1062,31 @@ function EventCard({
           diffPreview={p.diffPreview}
           approvalId={p.approvalId}
           requestedAt={event.timestamp}
+          requiredApprovals={p.requiredApprovals}
+          approvedVotes={p.approvedVotes}
           onApprove={() => onApprove(p.approvalId, true)}
           onReject={() => onApprove(p.approvalId, false)}
           onAlwaysAllow={() => onAlwaysAllow(p.skill, p.tool)}
           allowed={allowlist.has(`${p.skill}.${p.tool}`)}
         />
+      );
+    case "approval_vote":
+      return (
+        <div className="timeline-item timeline-item--status">
+          <div className="timeline-item__icon">{p.decision === "rejected" ? "⛔" : "🖊"}</div>
+          <div className="timeline-item__body">
+            <div className="timeline-item__title">审批投票</div>
+            <div className="timeline-item__text">
+              {p.approvedBy} {p.decision === "rejected" ? "拒绝" : "批准"} ·{" "}
+              {p.decision === "pending"
+                ? `已批准 ${p.approvedVotes}/${p.requiredApprovals}，等待下一位审批人`
+                : p.decision === "rejected"
+                  ? "一票否决，操作已终止"
+                  : "票数已满足，操作放行"}
+            </div>
+          </div>
+          <div className="timeline-item__time">{formatTime(event.timestamp)}</div>
+        </div>
       );
     case "approval_decision":
       return (
@@ -1109,6 +1163,8 @@ function ApprovalCard({
   diffPreview,
   approvalId,
   requestedAt,
+  requiredApprovals,
+  approvedVotes,
   onApprove,
   onReject,
   onAlwaysAllow,
@@ -1121,19 +1177,38 @@ function ApprovalCard({
   diffPreview?: string;
   approvalId?: string;
   requestedAt?: string;
+  requiredApprovals?: number;
+  approvedVotes?: number;
   onApprove: () => void;
   onReject: () => void;
   onAlwaysAllow: () => void;
   allowed?: boolean;
 }) {
   const elapsed = useApprovalElapsed(requestedAt);
+  const [voted, setVoted] = useState(false);
+  const required = requiredApprovals ?? 1;
+  const twoPerson = required > 1;
+  const votes = approvedVotes ?? 0;
+
+  const submit = (approve: boolean) => {
+    setVoted(true);
+    if (approve) onApprove();
+    else onReject();
+  };
 
   return (
     <div className="approval-card">
       <div className="approval-card__header">
         <span className="approval-card__icon">🔒</span>
-        <span className="approval-card__title">需要人工确认 — 变更类操作待审批</span>
+        <span className="approval-card__title">
+          {twoPerson ? "需要双人确认 — 高危变更待两名审批人批准" : "需要人工确认 — 变更类操作待审批"}
+        </span>
         <span className={`risk-badge risk-badge--${risk?.level}`}>{risk?.level}</span>
+        {twoPerson && (
+          <span className="approval-card__quorum" title="需不同审批人分别批准，同一人重复批准不计票">
+            {votes}/{required} 已批准
+          </span>
+        )}
         {requestedAt && <span className="approval-card__timer">已等待 {elapsed} 秒</span>}
       </div>
       <div className="approval-card__body">
@@ -1153,13 +1228,21 @@ function ApprovalCard({
         )}
       </div>
       <div className="approval-card__actions">
-        <span className="approval-card__hint">批准后自动执行并回读验证</span>
+        <span className="approval-card__hint">
+          {voted
+            ? twoPerson
+              ? "已记录你的批准，等待另一位审批人确认"
+              : "已提交，正在执行并回读验证"
+            : twoPerson
+              ? `critical 级操作：需 ${required} 名不同审批人分别批准，任一拒绝立即终止`
+              : "批准后自动执行并回读验证"}
+        </span>
         <span className="composer__spacer" />
-        <button className="btn btn--danger" onClick={onReject}>
+        <button className="btn btn--danger" onClick={() => submit(false)} disabled={voted}>
           拒绝
         </button>
-        <button className="btn btn--approve" onClick={onApprove}>
-          批准执行
+        <button className="btn btn--approve" onClick={() => submit(true)} disabled={voted}>
+          {voted ? "已提交" : twoPerson ? `批准（${votes + 1}/${required}）` : "批准执行"}
         </button>
         {risk?.level === "medium" && (
           <button

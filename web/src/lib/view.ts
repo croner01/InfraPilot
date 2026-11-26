@@ -1,1 +1,10 @@
-export type ViewKey = 'alerts' | 'sessions' | 'datasources' | 'knowledge' | 'topology' | 'settings' | 'skills' | 'usage'
+export type ViewKey =
+  | 'gallery'
+  | 'alerts'
+  | 'sessions'
+  | 'datasources'
+  | 'knowledge'
+  | 'topology'
+  | 'settings'
+  | 'skills'
+  | 'usage'

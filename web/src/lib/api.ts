@@ -188,8 +188,23 @@ export function cancelSession(id: string, onError?: OnError) {
   return request<CancelSessionResult>(`/sessions/${encodeURIComponent(id)}/cancel`, { method: "POST" }, onError);
 }
 
+export type ApprovalDecisionResult = {
+  ok: boolean;
+  /** 双人审批票数未凑齐时为 true：审批仍挂起，会话继续停在 awaiting_approval */
+  pending?: boolean;
+  resumed?: boolean;
+  decision?: "approved" | "rejected";
+  approvedVotes?: number;
+  requiredApprovals?: number;
+  voters?: string[];
+};
+
 export function decideApproval(approvalId: string, approved: boolean, approvedBy: string, onError?: OnError) {
-  return request<{ ok: boolean }>(`/approvals/${approvalId}/decide`, { method: "POST", body: JSON.stringify({ approved, approvedBy }) }, onError);
+  return request<ApprovalDecisionResult>(
+    `/approvals/${approvalId}/decide`,
+    { method: "POST", body: JSON.stringify({ approved, approvedBy }) },
+    onError
+  );
 }
 
 export function fetchSessionAudit(id: string, onError?: OnError) {

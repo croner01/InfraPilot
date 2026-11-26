@@ -11,6 +11,18 @@ interface NavItem {
 
 const workspaceNav: NavItem[] = [
   {
+    key: 'gallery',
+    label: '应用广场',
+    icon: (
+      <svg className="ui-nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+        <rect x="3.5" y="3.5" width="7" height="7" rx="1.6" />
+        <rect x="13.5" y="3.5" width="7" height="7" rx="1.6" />
+        <rect x="3.5" y="13.5" width="7" height="7" rx="1.6" />
+        <rect x="13.5" y="13.5" width="7" height="7" rx="1.6" />
+      </svg>
+    ),
+  },
+  {
     key: 'alerts',
     label: '告警中心',
     icon: (

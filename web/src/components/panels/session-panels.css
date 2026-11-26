@@ -246,3 +246,130 @@
 .ui-artifacts__action:hover {
   text-decoration: underline;
 }
+
+/* ---------------- 指标面板 ---------------- */
+.ui-metrics {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+.ui-metrics__kpi {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 9px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--bg);
+  min-width: 0;
+}
+.ui-metrics__value {
+  font-family: var(--font-mono);
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.ui-metrics__label {
+  font-size: 10.5px;
+  color: var(--text-3);
+}
+.ui-metrics__bars {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.ui-metrics__bar-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.ui-metrics__bar {
+  flex: 1;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  overflow: hidden;
+}
+.ui-metrics__bar-fill {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+  background: var(--text-3);
+}
+.ui-metrics__bar-fill--readonly {
+  background: #94a3b8;
+}
+.ui-metrics__bar-fill--low {
+  background: #22c55e;
+}
+.ui-metrics__bar-fill--medium {
+  background: #f59e0b;
+}
+.ui-metrics__bar-fill--high {
+  background: #f97316;
+}
+.ui-metrics__bar-fill--critical {
+  background: #dc2626;
+}
+.ui-metrics__bar-count {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--text-2);
+  min-width: 18px;
+  text-align: right;
+}
+
+/* ---------------- 能力面板 ---------------- */
+.ui-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.ui-chip {
+  font-size: 11px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  border: 1px solid transparent;
+}
+.ui-chip--success {
+  background: var(--success-soft);
+  color: var(--success);
+}
+.ui-caps {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.ui-caps__row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 9px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--panel);
+}
+.ui-caps__name {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  color: var(--text);
+}
+.ui-caps__count {
+  font-size: 11px;
+  color: var(--text-3);
+  font-variant-numeric: tabular-nums;
+}

@@ -47,3 +47,18 @@
   font-size: 12px;
   color: var(--text-3);
 }
+
+/* 空态下方的广场入口：弱化样式，避免与三张快捷卡片争夺视觉重心 */
+.ui-empty-workspace__gallery {
+  margin-top: 14px;
+  border: none;
+  background: transparent;
+  color: var(--accent);
+  font-family: inherit;
+  font-size: 12.5px;
+  cursor: pointer;
+  padding: 6px 2px;
+}
+.ui-empty-workspace__gallery:hover {
+  text-decoration: underline;
+}
