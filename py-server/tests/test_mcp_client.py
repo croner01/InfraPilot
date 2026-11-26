@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 
 import pytest
@@ -49,7 +50,7 @@ def test_normalize_endpoint_used_by_post(monkeypatch):
         return _Client()
 
     monkeypatch.setattr(httpx, "AsyncClient", _fake_asyncclient)
-    info = mc.ping("10.1.1.1:9")
+    info = asyncio.run(mc.ping("10.1.1.1:9"))
     assert info.get("name") == "infrapilot"
     assert captured["url"] == "http://10.1.1.1:9/api/mcp"
     assert captured["json"]["method"] == "initialize"
@@ -61,7 +62,8 @@ def test_sign_token_with_secret(monkeypatch):
     assert token
     import jwt
 
-    payload = jwt.decode(token, "s3cret", algorithms=["HS256"])
+    # 令牌带 aud 声明，PyJWT 2.10+ 必须显式给出 audience 才不报 InvalidAudienceError
+    payload = jwt.decode(token, "s3cret", algorithms=["HS256"], audience="infrapilot-mcp")
     assert payload["sub"] == "infrapilot-server"
     assert payload["tools"] == ["linux__get_cpu_usage"]
 

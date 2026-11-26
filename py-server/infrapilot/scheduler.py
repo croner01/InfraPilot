@@ -197,6 +197,7 @@ class Scheduler:
         while not self._stop.is_set():
             try:
                 await self.run_due()
+                await sweep_expired_approvals()
             except Exception as err:  # noqa: BLE001 - 单次 tick 失败不应终止循环
                 print(f"[scheduler] tick 失败: {err}")
             try:
@@ -258,6 +259,46 @@ class Scheduler:
             },
         )
         return {"ok": error is None, "schedule": updated, "sessionId": session_id, "error": error}
+
+
+async def sweep_expired_approvals() -> list[str]:
+    """定时把超时未决的审批置为过期，并让会话收敛。
+
+    没有这一步，没人点审批的 critical 动作会让会话永远停在 awaiting_approval，
+    前端还会一直显示「已等待 N 天」。
+    """
+    try:
+        expired = db.expire_overdue_approvals()
+    except Exception as err:  # noqa: BLE001 - 清扫失败不应中断调度循环
+        print(f"[scheduler] 审批过期清扫失败: {err}")
+        return []
+    if not expired:
+        return []
+
+    from .sessions import emit_event, get_session, update_session
+
+    for item in expired:
+        session_id = item["session_id"]
+        try:
+            emit_event(
+                session_id,
+                "approval_expired",
+                {
+                    "approvalId": item["id"],
+                    "skill": item["skill"],
+                    "tool": item["tool"],
+                    "requestedAt": item["requested_at"],
+                    "expiresAt": item["expires_at"],
+                },
+            )
+            session = get_session(session_id)
+            if session is not None and session.status == "awaiting_approval":
+                update_session(session_id, lambda s: setattr(s, "status", "closed"))
+                emit_event(session_id, "status", {"status": "closed", "message": "审批超时，已自动拒绝"})
+                emit_event(session_id, "done", {})
+        except Exception as err:  # noqa: BLE001
+            print(f"[scheduler] 审批过期事件广播失败 {item['id']}: {err}")
+    return [item["id"] for item in expired]
 
 
 async def _run_diagnosis(session_id: str, prompt: str) -> None:

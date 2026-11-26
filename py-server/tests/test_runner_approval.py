@@ -122,5 +122,8 @@ def test_timeline_events_are_persisted(monkeypatch):
     types = [row["type"] for row in db.list_timeline_events(session.id)]
     assert "session_created" in types
     assert "user_message" in types or "assistant_message" in types
-    assert "checkpoint_saved" in types
+    # checkpoint_saved 改为「只广播不落库」：checkpoint 本体在 session_checkpoints 表，
+    # timeline 里不再堆积整份历史快照（旧行为会让一次会话涨到几 MB）
+    assert "checkpoint_saved" not in types
+    assert db.load_checkpoint_db(session.id) is not None
     assert "done" in types

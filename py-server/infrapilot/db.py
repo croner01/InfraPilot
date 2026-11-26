@@ -8,8 +8,10 @@ FastAPI 的同步路由在线程池中执行，因此连接使用 check_same_thr
 from __future__ import annotations
 
 import json
+import os
 import sqlite3
 import threading
+from datetime import datetime, timedelta, timezone
 from typing import Any, Iterable, Optional
 
 from .settings import DB_PATH
@@ -59,7 +61,8 @@ CREATE TABLE IF NOT EXISTS approvals (
   requested_at TEXT NOT NULL,
   decided_at TEXT,
   decided_by TEXT,
-  required_approvals INTEGER NOT NULL DEFAULT 1
+  required_approvals INTEGER NOT NULL DEFAULT 1,
+  expires_at TEXT
 );
 
 CREATE TABLE IF NOT EXISTS approval_votes (
@@ -220,6 +223,25 @@ CREATE TABLE IF NOT EXISTS session_allowlist (
 );
 """
 
+# 读路径全部按 session_id 过滤、按时间排序；没有索引时每次打开会话都是全表扫描。
+# 用 CREATE INDEX IF NOT EXISTS 放在 init_db 里，老库升级时自动补齐。
+INDEXES = """
+CREATE INDEX IF NOT EXISTS idx_timeline_session_ts ON timeline_events(session_id, timestamp);
+CREATE INDEX IF NOT EXISTS idx_timeline_type ON timeline_events(type);
+CREATE INDEX IF NOT EXISTS idx_sessions_updated ON sessions(updated_at);
+CREATE INDEX IF NOT EXISTS idx_sessions_status ON sessions(status);
+CREATE INDEX IF NOT EXISTS idx_audit_session ON audit_log(session_id, started_at);
+CREATE INDEX IF NOT EXISTS idx_audit_started ON audit_log(started_at);
+CREATE INDEX IF NOT EXISTS idx_approvals_session ON approvals(session_id);
+CREATE INDEX IF NOT EXISTS idx_approvals_pending ON approvals(decision, expires_at);
+CREATE INDEX IF NOT EXISTS idx_votes_approval ON approval_votes(approval_id);
+CREATE INDEX IF NOT EXISTS idx_llm_calls_session ON llm_calls(session_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_llm_calls_created ON llm_calls(created_at);
+CREATE INDEX IF NOT EXISTS idx_artifacts_session ON artifacts(session_id);
+CREATE INDEX IF NOT EXISTS idx_cases_source_session ON incident_cases(source_session_id);
+CREATE INDEX IF NOT EXISTS idx_memories_session ON session_memories(session_id);
+"""
+
 
 def _columns(table: str) -> set[str]:
     return {row["name"] for row in conn.execute(f"PRAGMA table_info({table})")}
@@ -253,6 +275,8 @@ def init_db() -> None:
         _add_column_if_missing("approvals", "user_id", "TEXT")
         # 双人审批：required_approvals=2 时需两名不同审批人各自批准才放行
         _add_column_if_missing("approvals", "required_approvals", "INTEGER NOT NULL DEFAULT 1")
+        # 审批有效期：超时未决自动拒绝，避免会话永久停在 awaiting_approval
+        _add_column_if_missing("approvals", "expires_at", "TEXT")
         for col, ddl in [
             ("source_type", "TEXT"),
             ("fingerprint", "TEXT"),
@@ -263,6 +287,8 @@ def init_db() -> None:
             ("resolved_at", "TEXT"),
         ]:
             _add_column_if_missing("alerts", col, ddl)
+        # 索引可能引用迁移后新增的列（approvals.expires_at），必须在 ALTER TABLE 之后创建
+        conn.executescript(INDEXES)
         conn.commit()
 
 
@@ -351,9 +377,24 @@ def insert_timeline_event(row: dict[str, Any]) -> None:
     )
 
 
-def list_timeline_events(session_id: str) -> list[dict[str, Any]]:
+def list_timeline_events(session_id: str, limit: Optional[int] = None) -> list[dict[str, Any]]:
+    """按时间正序取会话事件，供前端回放。
+
+    `checkpoint_saved` 是内部事件（前端直接丢弃不渲染），但历史上每一步都把它
+    连同整份 checkpoint 落库，一次会话会积累成百上千份完整历史快照。回放时直接
+    过滤掉，既省传输也省前端内存；`limit` 用于只要最近 N 条的场景。
+    """
+    if limit and limit > 0:
+        rows = query_all(
+            "SELECT * FROM timeline_events WHERE session_id = ? AND type != 'checkpoint_saved' "
+            "ORDER BY timestamp DESC LIMIT ?",
+            (session_id, limit),
+        )
+        return [dict(r) for r in reversed(rows)]
     rows = query_all(
-        "SELECT * FROM timeline_events WHERE session_id = ? ORDER BY timestamp ASC", (session_id,)
+        "SELECT * FROM timeline_events WHERE session_id = ? AND type != 'checkpoint_saved' "
+        "ORDER BY timestamp ASC",
+        (session_id,),
     )
     return [dict(r) for r in rows]
 
@@ -393,14 +434,34 @@ def list_audit_by_session(session_id: str) -> list[dict[str, Any]]:
 # -------------------- approvals --------------------
 
 
+def approval_ttl_minutes() -> int:
+    """审批有效期（分钟）。<=0 关闭过期机制，退回「一直等」的旧行为。"""
+    raw = os.environ.get("APPROVAL_TTL_MINUTES", "")
+    if not raw.strip():
+        return 30
+    try:
+        return max(0, int(float(raw)))
+    except ValueError:
+        return 30
+
+
+def _iso_after_minutes(minutes: int) -> str:
+    """与 util.now_iso 同格式的 UTC 毫秒时间戳，保证字符串比较即时间比较。"""
+    moment = datetime.now(timezone.utc) + timedelta(minutes=minutes)
+    return moment.strftime("%Y-%m-%dT%H:%M:%S.") + f"{moment.microsecond // 1000:03d}Z"
+
+
 def insert_approval(row: dict[str, Any]) -> None:
     from .util import now_iso
 
+    ttl = row.get("ttlMinutes")
+    ttl = approval_ttl_minutes() if ttl is None else int(ttl)
+    expires_at = row.get("expiresAt") or (_iso_after_minutes(ttl) if ttl != 0 else None)
     execute(
         """INSERT INTO approvals
            (id, session_id, skill, tool, args, args_hash, risk_level, diff_preview,
-            decision, requested_at, required_approvals)
-           VALUES (?,?,?,?,?,?,?,?, 'pending', ?, ?)""",
+            decision, requested_at, required_approvals, expires_at)
+           VALUES (?,?,?,?,?,?,?,?, 'pending', ?, ?, ?)""",
         (
             row["id"],
             row["sessionId"],
@@ -412,6 +473,7 @@ def insert_approval(row: dict[str, Any]) -> None:
             row.get("diffPreview") or "",
             now_iso(),
             int(row.get("requiredApprovals") or 1),
+            expires_at,
         ),
     )
 
@@ -449,6 +511,18 @@ def cast_approval_vote(approval_id: str, voter: str, approved: bool) -> dict[str
         if row is None:
             return {"approvalId": approval_id, "missing": True}
         approval = dict(row)
+        # 惰性过期：sweeper 是定时跑的，点审批的那一刻可能刚过有效期
+        if (
+            approval["decision"] == "pending"
+            and approval.get("expires_at")
+            and approval["expires_at"] <= now_iso()
+        ):
+            conn.execute(
+                "UPDATE approvals SET decision='expired', decided_at=?, decided_by='system:timeout' WHERE id=?",
+                (now_iso(), approval_id),
+            )
+            conn.commit()
+            approval = {**approval, "decision": "expired"}
         required = int(approval.get("required_approvals") or 1)
 
         if approval["decision"] != "pending":
@@ -504,6 +578,34 @@ def cast_approval_vote(approval_id: str, voter: str, approved: bool) -> dict[str
         "pending": decision == "pending",
         "duplicate": duplicate,
     }
+
+
+def expire_overdue_approvals(now: Optional[str] = None) -> list[dict[str, Any]]:
+    """把超时未决的审批置为 expired，返回受影响记录（供上层广播事件/收敛会话）。"""
+    from .util import now_iso
+
+    moment = now or now_iso()
+    with _lock:
+        rows = [
+            dict(r)
+            for r in conn.execute(
+                "SELECT * FROM approvals WHERE decision = 'pending' "
+                "AND expires_at IS NOT NULL AND expires_at <= ?",
+                (moment,),
+            ).fetchall()
+        ]
+        if rows:
+            conn.execute(
+                "UPDATE approvals SET decision = 'expired', decided_at = ?, "
+                "decided_by = 'system:timeout' WHERE decision = 'pending' "
+                "AND expires_at IS NOT NULL AND expires_at <= ?",
+                (moment, moment),
+            )
+            conn.commit()
+        for item in rows:
+            item["decision"] = "expired"
+            item["decided_at"] = moment
+    return rows
 
 
 def get_approval(approval_id: str) -> Optional[dict[str, Any]]:

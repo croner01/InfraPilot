@@ -391,6 +391,10 @@ async def decide_approval(approval_id: str, payload: dict[str, Any] = Body(defau
     if approval is None:
         raise HTTPException(status_code=404, detail="审批记录不存在")
 
+    if outcome.get("expired") or outcome.get("decision") == "expired":
+        # 审批已过有效期：明确告知前端「超时」而不是笼统的「已拒绝」
+        return {"ok": False, "resumed": False, "pending": False, "decision": "expired", "expired": True}
+
     if outcome.get("alreadyDecided"):
         # 重复点击 / 第二位审批人在决策已生效后才提交：不重复广播、不重复触发恢复
         return {"ok": True, "resumed": False, "pending": False, "decision": outcome["decision"], "duplicate": True}

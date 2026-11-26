@@ -5,7 +5,17 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any, Awaitable, Callable, Optional
 
-from openai import AsyncOpenAI
+import asyncio
+import os
+import random
+
+from openai import (
+    APIConnectionError,
+    APITimeoutError,
+    AsyncOpenAI,
+    InternalServerError,
+    RateLimitError,
+)
 
 from . import config_store
 from .settings import LlmEnv
@@ -24,10 +34,35 @@ def _effective_config() -> tuple[str, str]:
     return LlmEnv.api_key(), LlmEnv.base_url()
 
 
+_CLIENT_CACHE: dict[tuple[str, str], AsyncOpenAI] = {}
+
+
+def _request_timeout() -> float:
+    """单次请求超时（秒）。流式输出可能很长，默认给到 300s；可用环境变量调整。"""
+    try:
+        return max(5.0, float(os.environ.get("LLM_TIMEOUT_S") or 300))
+    except ValueError:
+        return 300.0
+
+
 def get_client() -> AsyncOpenAI:
-    """每次调用时按当前默认 Provider 构造客户端，支持 runtime 配置热更新。"""
+    """按当前默认 Provider 复用客户端：同一 (key, base_url) 只建一次连接池。
+
+    每步都 new 一个 AsyncOpenAI 会让每次迭代重做 TCP+TLS 握手；配置热更新
+    通过缓存键（key + base_url）自然失效，不需要显式清理。
+    """
     api_key, base_url = _effective_config()
-    return AsyncOpenAI(api_key=api_key, base_url=base_url)
+    cache_key = (api_key or "", base_url or "")
+    client = _CLIENT_CACHE.get(cache_key)
+    if client is None:
+        if len(_CLIENT_CACHE) >= 4:
+            _CLIENT_CACHE.clear()
+        # max_retries=0：重试策略收敛在 stream_chat，避免两层重试叠乘
+        client = AsyncOpenAI(
+            api_key=api_key, base_url=base_url, timeout=_request_timeout(), max_retries=0
+        )
+        _CLIENT_CACHE[cache_key] = client
+    return client
 
 
 def reasoning_model() -> str:
@@ -129,3 +164,64 @@ def _dump_tool_call(tc: Any) -> dict[str, Any]:
             "arguments": getattr(fn, "arguments", "") if fn else "",
         },
     }
+
+
+# 仅这些错误值得重试：限流、连接抖动、网关 5xx。参数错误重试只会更慢。
+_TRANSIENT_ERRORS: tuple[type[BaseException], ...] = (
+    APIConnectionError,
+    APITimeoutError,
+    RateLimitError,
+    InternalServerError,
+    asyncio.TimeoutError,
+)
+
+_RETRY_BASE_DELAY = 0.8
+_RETRY_MAX_DELAY = 6.0
+
+
+async def stream_chat(
+    *,
+    model: str,
+    messages: list[dict[str, Any]],
+    tools: list[dict[str, Any]],
+    on_delta: Optional[Callable[[str], None]] = None,
+    max_attempts: int = 3,
+) -> CollectedCompletion:
+    """带重试与超时的流式补全。
+
+    只重试「还没吐出任何内容」的失败：一旦前端已经看到部分文字，重试会让同一段
+    话出现两遍，此时宁可把错误抛给上层（会话带错误收尾，用户可继续追问）。
+    """
+    attempts = max(1, max_attempts)
+    last_error: Optional[BaseException] = None
+    for attempt in range(1, attempts + 1):
+        emitted = False
+
+        def _track(piece: str) -> None:
+            nonlocal emitted
+            emitted = True
+            if on_delta:
+                on_delta(piece)
+
+        try:
+            completion = await get_client().chat.completions.create(
+                model=model,
+                messages=messages,
+                tools=tools,
+                tool_choice="auto",
+                parallel_tool_calls=True,
+                stream=True,
+                stream_options={"include_usage": True},
+            )
+            return await collect_streamed_completion(completion, _track)
+        except _TRANSIENT_ERRORS as err:  # type: ignore[misc]
+            last_error = err
+            if emitted:
+                raise
+            if attempt >= attempts:
+                break
+            delay = min(_RETRY_BASE_DELAY * (2 ** (attempt - 1)), _RETRY_MAX_DELAY)
+            delay += random.uniform(0, 0.3 * delay)
+            print(f"[llm] 第 {attempt} 次调用失败({type(err).__name__}: {err})，{delay:.1f}s 后重试")
+            await asyncio.sleep(delay)
+    raise RuntimeError(f"LLM 调用失败（已重试 {attempts} 次）: {last_error}") from last_error

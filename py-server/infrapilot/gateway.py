@@ -9,6 +9,7 @@ import json
 import time
 
 from . import artifacts, db, skills
+from .redact import redact, redact_value
 from .args_hash import compute_args_hash
 from .models import PendingToolCall, ToolExecutionResult
 from .util import new_id, now_iso
@@ -30,6 +31,22 @@ async def execute_tool_call(
         approval = db.get_approval(pending.approvalId)
         if approval is None:
             return _reject(pending, session_id, caller_agent, approved_by, started_at, start, "审批记录不存在，已拒绝执行")
+        # 执行前最后一道闸门：审批超时后即便 decision 仍是 pending 也不放行
+        if (
+            approval["decision"] == "pending"
+            and approval.get("expires_at")
+            and approval["expires_at"] <= started_at
+        ):
+            db.decide_approval(pending.approvalId, "expired", "system:timeout")
+            return _reject(
+                pending,
+                session_id,
+                caller_agent,
+                approved_by,
+                started_at,
+                start,
+                f"审批已超时（{approval['expires_at']} 到期），已自动拒绝执行",
+            )
         if approval["decision"] != "approved":
             # 双人审批未凑齐票时 decision 仍是 pending，直接说清「还差几人」比回一句「状态为 pending」有用
             if pending.risk.requiresTwoPerson and approval["decision"] == "pending":
@@ -91,10 +108,27 @@ async def execute_tool_call(
                 )
 
     result = await skills.dispatch(pending.skill, pending.tool, pending.args)
+    # 统一脱敏出口：skill 各自脱敏参差不齐，这里兜住全部下游（历史/审计/前端）
+    result = _redact_result(result)
     if result.success and result.data is not None:
         # P3 Artifact：把工具产物（drawio 图 / 沙箱输出）登记到会话维度，失败不影响主链路
         artifacts.register_from_tool_result(session_id, pending.skill, pending.tool, result.data)
     _write_audit(pending, session_id, caller_agent, approved_by, result, started_at)
+    return result
+
+
+def _redact_result(result: ToolExecutionResult) -> ToolExecutionResult:
+    """把工具返回里的凭据抹掉，再交给审计/历史/前端。"""
+    if result.data is not None:
+        result.data = redact_value(result.data)
+    if result.stdout:
+        result.stdout = redact(result.stdout)
+    if result.stderr:
+        result.stderr = redact(result.stderr)
+    if result.error:
+        result.error = redact(result.error)
+    if result.redacted is None:
+        result.redacted = True
     return result
 
 
@@ -127,7 +161,7 @@ def _write_audit(
             "callerAgent": caller_agent,
             "skill": pending.skill,
             "tool": pending.tool,
-            "args": json.dumps(pending.args, ensure_ascii=False),
+            "args": redact(json.dumps(pending.args, ensure_ascii=False)),
             "riskLevel": pending.risk.level,
             "approvalId": pending.approvalId,
             "approvedBy": approved_by,

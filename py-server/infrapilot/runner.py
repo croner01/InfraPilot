@@ -106,6 +106,23 @@ class _StreamDeltaCoalescer:
         self._last = self._clock()
 
 
+def _emit_checkpoint(checkpoint: AgentCheckpoint) -> None:
+    """广播轻量 checkpoint 进度标记。
+
+    checkpoint 本体已写进 session_checkpoints 表，恢复不依赖事件流。原来这里每次
+    都推整份历史（含全部工具返回）并落进 timeline，长会话下是平方级的流量与存储。
+    """
+    emit_event_live(
+        checkpoint.sessionId,
+        "checkpoint_saved",
+        {
+            "iteration": checkpoint.iteration,
+            "status": checkpoint.status,
+            "historyLength": len(checkpoint.history),
+        },
+    )
+
+
 def _record_usage(
     session_id: str,
     model: str,
@@ -652,7 +669,7 @@ async def run_agent_step(
         checkpoint.status = "executing"
         set_session_status(session_id, "executing")
         save_checkpoint(checkpoint)
-        emit_event(session_id, "checkpoint_saved", {"checkpoint": checkpoint.model_dump()})
+        _emit_checkpoint(checkpoint)
 
     max_iterations = session.maxIterations or 20
 
@@ -664,26 +681,22 @@ async def run_agent_step(
         # P2 上下文压缩：超预算时把较早历史压成一条 system 摘要，保留 system prompt + 最近消息
         if await compression.maybe_compress(session_id, checkpoint):
             save_checkpoint(checkpoint)
-            emit_event(session_id, "checkpoint_saved", {"checkpoint": checkpoint.model_dump()})
+            _emit_checkpoint(checkpoint)
 
         available_tools = await recall_available_tools(checkpoint)
         _model = llm.reasoning_model()
         _t0 = time.time()
-        completion = await llm.get_client().chat.completions.create(
-            model=_model,
-            messages=checkpoint.history,
-            tools=to_openai_tools(available_tools),
-            tool_choice="auto",
-            parallel_tool_calls=True,
-            stream=True,
-            stream_options={"include_usage": True},
-        )
-
         # 流式增量按「时间窗口 + 字节上限」合并后广播，既不丢内容也不刷爆事件总线
         delta = _StreamDeltaCoalescer(
             lambda text: emit_event_live(session_id, "assistant_delta", {"content": text})
         )
-        collected = await llm.collect_streamed_completion(completion, delta.add)
+        # 限流/连接抖动/网关 5xx 在 stream_chat 内部重试，一次抖动不该让整轮诊断失败
+        collected = await llm.stream_chat(
+            model=_model,
+            messages=checkpoint.history,
+            tools=to_openai_tools(available_tools),
+            on_delta=delta.add,
+        )
         delta.flush()
         _record_usage(session_id, _model, collected, _t0, "agent")
         message: dict[str, Any] = {"role": "assistant", "content": collected.content or None}
@@ -702,7 +715,7 @@ async def run_agent_step(
                 emit_event(session_id, "evidence_gap_probe", {"iteration": checkpoint.iteration, "message": probe})
                 checkpoint.history.append({"role": "user", "content": probe})
                 save_checkpoint(checkpoint)
-                emit_event(session_id, "checkpoint_saved", {"checkpoint": checkpoint.model_dump()})
+                _emit_checkpoint(checkpoint)
                 continue
 
             def _close(s: AgentSession) -> None:
@@ -743,7 +756,7 @@ async def run_agent_step(
                     }
                 )
                 save_checkpoint(checkpoint)
-                emit_event(session_id, "checkpoint_saved", {"checkpoint": checkpoint.model_dump()})
+                _emit_checkpoint(checkpoint)
 
         for tc in collected.toolCalls:
             check_cancelled(session_id)
@@ -816,6 +829,7 @@ async def run_agent_step(
                     )
                 else:
                     set_session_status(session_id, "awaiting_approval")
+                    approval_row = db.get_approval(approval_id) or {}
                     emit_event(
                         session_id,
                         "approval_request",
@@ -829,12 +843,13 @@ async def run_agent_step(
                             "diffPreview": pending.diffPreview,
                             "requiredApprovals": required_approvals,
                             "approvedVotes": 0,
+                            "expiresAt": approval_row.get("expires_at"),
                         },
                     )
                     checkpoint.status = "awaiting_approval"
                     checkpoint.pendingToolCall = pending
                     save_checkpoint(checkpoint)
-                    emit_event(session_id, "checkpoint_saved", {"checkpoint": checkpoint.model_dump()})
+                    _emit_checkpoint(checkpoint)
                     return checkpoint, False
 
             else:
@@ -850,7 +865,7 @@ async def run_agent_step(
                 }
             )
             save_checkpoint(checkpoint)
-            emit_event(session_id, "checkpoint_saved", {"checkpoint": checkpoint.model_dump()})
+            _emit_checkpoint(checkpoint)
 
         # 本轮只读批次必须在本轮结束前落地：否则下一轮推理看不到工具结果
         await flush_readonly_batch()
@@ -881,7 +896,7 @@ async def create_initial_checkpoint(session_id: str, user_message: str) -> Agent
         sessionId=session_id, history=history, iteration=0, status="planning", createdAt=now_iso()
     )
     save_checkpoint(checkpoint)
-    emit_event(session_id, "checkpoint_saved", {"checkpoint": checkpoint.model_dump()})
+    _emit_checkpoint(checkpoint)
     return checkpoint
 
 
