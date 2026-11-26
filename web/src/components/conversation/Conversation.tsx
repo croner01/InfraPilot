@@ -42,6 +42,13 @@ interface ConversationProps {
   footer?: ReactNode
   renderSpecial: (event: TimelineEvent) => ReactNode
   chatEndRef: RefObject<HTMLDivElement | null>
+  /** 唯一滚动容器的 ref（由 useStickToBottom 提供，跟随最新内容靠它） */
+  scrollRef?: RefObject<HTMLDivElement | null>
+  /** 内容容器 ref：高度变化（流式 token / 卡片展开）由 ResizeObserver 观察 */
+  contentRef?: RefObject<HTMLDivElement | null>
+  onScroll?: () => void
+  /** 是否处于「跟随最新」状态：贴底时关闭浏览器原生滚动锚定，避免与程序滚动互拉 */
+  followStuck?: boolean
 }
 
 type Entry =
@@ -70,6 +77,10 @@ export function Conversation({
   footer,
   renderSpecial,
   chatEndRef,
+  scrollRef,
+  contentRef,
+  onScroll,
+  followStuck,
 }: ConversationProps) {
   const { blocks, runningTool } = buildBlocks(events, renderSpecial)
   const statusText = runningTool ? `正在执行 ${runningTool}…` : (statusMessage ?? 'Agent 正在思考…')
@@ -81,8 +92,13 @@ export function Conversation({
     setThinkOverrides((prev) => ({ ...prev, [item.key]: !isThinkOpen(item) }))
 
   return (
-    <div className="ui-conversation">
-      <div className="ui-conversation__inner">
+    <div
+      className="ui-conversation"
+      ref={scrollRef}
+      onScroll={onScroll}
+      data-follow={followStuck === undefined ? undefined : followStuck ? 'stick' : 'free'}
+    >
+      <div className="ui-conversation__inner" ref={contentRef}>
         {blocks.map((block) => (
           <Fragment key={block.key}>
             {block.userMessage !== undefined && (

@@ -1,19 +1,22 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import type { AgentSession, TimelineEvent } from '../../lib/types.js'
+import type { AgentSession, Evidence, TimelineEvent } from '../../lib/types.js'
 import { TRACK_STEPS, type InvestigationProgress, type TrackStepKey } from '../../lib/progress.js'
 import { Markdown } from '../ui/Markdown.js'
 import { buildThinkingSegments, type ThinkingSegment } from './thinking.js'
 import './execution-track.css'
 
 /**
- * 执行跟踪面板（对齐 Cortex 原型右侧「执行跟踪」）
- * - 顶部只钉一行执行进展（第 N/M 步 + 进度条），不遮挡也不重复内容
- * - 实时思考流落在「思考记录」的 live 条目上：默认展开、自动跟随最新文本
- * - 步骤时间线：里程碑 + 归属于该步骤的技能调用（不再单独堆一长串调用列表）
- * - 底部会话信息汇总；逐次调用的时间/风险/参数由右栏「审计」Tab 呈现（AuditCallList）
+ * 执行跟踪面板（右栏「追踪」）。
+ *
+ * 信息结构按「结论 → 假设 → 轨迹 → 过程」四层排布，而不是把所有事件铺成一根流水：
+ * - 状态条：会话状态 + 进展 + 用时；运行中额外给「上次活动 Xs 前」，卡住与在跑不再长得一样；
+ * - 结论：有根因时置顶，先给判断再给过程；
+ * - 假设：已证实 / 已排除 / 待验证分组，点开看支撑证据（后端 hypotheses 早有数据，此前未渲染）；
+ * - 轨迹：默认只留关键项（失败 / 变更 / 产出证据），其余只读调用折叠成一行计数；
+ * - 思考记录：运行中展开实时那段，结束后整体折叠成一行，需要时再展开。
  */
 
-interface TrackToolCall {
+interface TraceItem {
   toolCallId: string
   skill: string
   tool: string
@@ -21,9 +24,12 @@ interface TrackToolCall {
   status: 'running' | 'ok' | 'fail'
   durationMs?: number
   risk?: string
+  /** 该调用产出的证据 id（按事件顺序就近归属） */
+  evidenceIds: string[]
+  /** 失败时的错误摘要 */
+  error?: string
   time: string
   args?: Record<string, unknown>
-  /** 该调用在事件流中的序号，用于归属到里程碑 */
   eventIndex: number
 }
 
@@ -35,7 +41,6 @@ interface Milestone {
   note?: string
 }
 
-const RISK_ORDER = ['readonly', 'low', 'medium', 'high', 'critical']
 const RISK_LABEL: Record<string, string> = {
   readonly: '只读',
   low: '低',
@@ -44,55 +49,139 @@ const RISK_LABEL: Record<string, string> = {
   critical: '严重',
 }
 
+const STATUS_LABEL: Record<string, string> = {
+  intake: '待开始',
+  planning: '规划中',
+  executing: '执行中',
+  awaiting_approval: '等待审批',
+  remediating: '变更执行中',
+  reflecting: '结论校验中',
+  concluded: '已给出结论',
+  closed: '已归档',
+}
+
+const STATUS_TONE: Record<string, 'idle' | 'run' | 'warn' | 'ok'> = {
+  intake: 'idle',
+  planning: 'run',
+  executing: 'run',
+  awaiting_approval: 'warn',
+  remediating: 'warn',
+  reflecting: 'run',
+  concluded: 'ok',
+  closed: 'ok',
+}
+
+/** 超过这个时长没有新事件，就认为可能卡住（给出中止入口） */
+const STALL_THRESHOLD_MS = 45_000
+
+type TraceFilter = 'key' | 'fail' | 'write' | 'evidence' | 'all'
+
 function clock(iso: string): string {
   return new Date(iso).toLocaleTimeString('zh-CN', { hour12: false })
 }
 
-function buildToolCalls(events: TimelineEvent[]): TrackToolCall[] {
-  const calls: TrackToolCall[] = []
+function fmtDuration(ms: number): string {
+  const total = Math.max(0, Math.round(ms / 1000))
+  if (total < 60) return `${total}s`
+  const minutes = Math.floor(total / 60)
+  const seconds = total % 60
+  if (minutes < 60) return `${minutes}m${String(seconds).padStart(2, '0')}s`
+  const hours = Math.floor(minutes / 60)
+  return `${hours}h${String(minutes % 60).padStart(2, '0')}m`
+}
+
+/** 每秒推进一次的时钟：只在运行中启用，避免结束态空转 */
+function useTick(active: boolean): number {
+  const [now, setNow] = useState(() => Date.now())
+  useEffect(() => {
+    if (!active) return
+    const timer = window.setInterval(() => setNow(Date.now()), 1000)
+    return () => window.clearInterval(timer)
+  }, [active])
+  return now
+}
+
+function resultError(result: Record<string, unknown> | undefined): string | undefined {
+  if (!result) return undefined
+  const error = result.error ?? result.stderr
+  if (!error) return undefined
+  const text = String(error).replace(/\s+/g, ' ').trim()
+  return text.length > 120 ? `${text.slice(0, 120)}…` : text
+}
+
+/** 把事件流折成「每次调用 + 它产出的证据」：证据按事件顺序归属到最近一次调用 */
+function buildTrace(events: TimelineEvent[]): TraceItem[] {
+  const trace: TraceItem[] = []
   const index = new Map<string, number>()
+  let lastCallIndex = -1
+
   events.forEach((event, eventIndex) => {
     const p = event.payload || {}
-    const skill = String(p.skill ?? '')
-    const tool = String(p.tool ?? '')
     const id = String(p.toolCallId ?? event.id)
+
     if (event.type === 'tool_call_start') {
-      index.set(id, calls.length)
-      calls.push({
+      index.set(id, trace.length)
+      lastCallIndex = trace.length
+      trace.push({
         toolCallId: id,
-        skill,
-        tool,
-        name: `${skill}.${tool}`,
+        skill: String(p.skill ?? ''),
+        tool: String(p.tool ?? ''),
+        name: `${p.skill ?? ''}.${p.tool ?? ''}`,
         status: 'running',
         risk: p.risk?.level,
+        evidenceIds: [],
         time: clock(event.timestamp),
         args: p.args,
         eventIndex,
       })
-    } else if (event.type === 'tool_call_result') {
-      const existing = index.get(id)
+      return
+    }
+
+    if (event.type === 'tool_call_result') {
       const ok = Boolean(p.result?.success)
-      const patch: Partial<TrackToolCall> = {
-        status: ok ? 'ok' : 'fail',
+      const known = index.get(id)
+      const patch = {
+        status: (ok ? 'ok' : 'fail') as TraceItem['status'],
         durationMs: p.result?.durationMs != null ? Number(p.result.durationMs) : undefined,
-        risk: p.risk?.level ?? (existing !== undefined ? calls[existing]?.risk : undefined) ?? 'readonly',
+        error: ok ? undefined : resultError(p.result),
       }
-      if (existing !== undefined && calls[existing]) {
-        calls[existing] = { ...calls[existing], ...patch }
+      if (known !== undefined && trace[known]) {
+        trace[known] = { ...trace[known], ...patch }
+        lastCallIndex = known
       } else {
-        calls.push({
+        lastCallIndex = trace.length
+        trace.push({
           toolCallId: id,
-          skill,
-          tool,
-          name: `${skill}.${tool}`,
+          skill: String(p.skill ?? ''),
+          tool: String(p.tool ?? ''),
+          name: `${p.skill ?? ''}.${p.tool ?? ''}`,
+          risk: p.risk?.level ?? 'readonly',
+          evidenceIds: [],
           time: clock(event.timestamp),
           eventIndex,
-          ...(patch as Pick<TrackToolCall, 'status' | 'durationMs' | 'risk'>),
+          ...patch,
         })
+      }
+      return
+    }
+
+    if (event.type === 'evidence_added' && lastCallIndex >= 0) {
+      const target = trace[lastCallIndex]
+      const evidenceId = String(p.id ?? '')
+      if (target && evidenceId && !target.evidenceIds.includes(evidenceId)) {
+        trace[lastCallIndex] = { ...target, evidenceIds: [...target.evidenceIds, evidenceId] }
       }
     }
   })
-  return calls
+
+  return trace
+}
+
+/** 关键项：失败 / 变更类 / 产出证据。其余只读调用折叠成计数（对齐 Datadog Trace Preview） */
+function isKeyCall(item: TraceItem): boolean {
+  if (item.status === 'fail') return true
+  if ((item.risk ?? 'readonly') !== 'readonly') return true
+  return item.evidenceIds.length > 0
 }
 
 /** 各阶段用于取时间戳/判定达成的事件类型 */
@@ -119,7 +208,6 @@ function buildMilestones(
     archive: has('rca_conclusion') || has('done') || session?.rootCause != null,
   }
 
-  // 当前步骤以进度线（会话状态推导）为准，保证「第 N 步」与里程碑高亮一致
   const activeIdx = progress
     ? TRACK_STEPS.findIndex((s) => s.key === progress.key)
     : TRACK_STEPS.findIndex((s) => !reached[s.key])
@@ -132,7 +220,6 @@ function buildMilestones(
         : firstOf([STEP_EVENT_TYPES[step.key]])
     let status: Milestone['status']
     if (finished || activeIdx < 0) {
-      // 会话已结束 / 无法定位当前阶段：按事件达成情况展示，不出现越级打勾
       status = reached[step.key] ? 'done' : 'pending'
     } else if (i > activeIdx) {
       status = 'pending'
@@ -151,30 +238,274 @@ function buildMilestones(
   })
 }
 
-/** 把每次技能调用归属到它所属的里程碑（按事件顺序切段） */
-function groupCallsByStep(events: TimelineEvent[], calls: TrackToolCall[]): Record<string, TrackToolCall[]> {
-  const firstIndex = (types: string[]) => {
-    const i = events.findIndex((e) => types.includes(e.type))
-    return i < 0 ? undefined : i
-  }
-  const collectAt = firstIndex(['tool_call_start'])
-  const remediateAt = firstIndex(['approval_decision', 'remediation_plan'])
-  const archiveAt = firstIndex(['rca_conclusion', 'done'])
-
-  const buckets: Record<string, TrackToolCall[]> = { intake: [], collect: [], remediate: [], archive: [] }
-  for (const call of calls) {
-    let key: TrackStepKey = 'intake'
-    if (archiveAt !== undefined && call.eventIndex > archiveAt) key = 'archive'
-    else if (remediateAt !== undefined && call.eventIndex > remediateAt) key = 'remediate'
-    else if (collectAt !== undefined && call.eventIndex >= collectAt) key = 'collect'
-    buckets[key].push(call)
-  }
-  return buckets
-}
-
 function summarize(text: string, max = 46): string {
   const flat = text.replace(/\s+/g, ' ').trim()
   return flat.length > max ? `${flat.slice(0, max)}…` : flat
+}
+
+/** 结论卡：根因 + 置信度 + 证据/反证计数 */
+function VerdictSection({
+  session,
+  onOpenConclusion,
+}: {
+  session: AgentSession
+  onOpenConclusion?: () => void
+}) {
+  const rootCause = session.rootCause
+  if (!rootCause) return null
+  const primary = rootCause.evidenceChain.filter((item) => item.role === 'primary').length
+  const supporting = rootCause.evidenceChain.filter((item) => item.role === 'supporting').length
+  const ruledOut = rootCause.alternativeHypotheses.length
+
+  return (
+    <section className="ui-track__verdict">
+      <div className="ui-track__section-title ui-track__section-title--inline">
+        关键结论
+        {typeof rootCause.confidence === 'number' && (
+          <span className={`ui-track__conf${rootCause.confidence >= 0.75 ? '' : ' ui-track__conf--low'}`}>
+            {Math.round(rootCause.confidence * 100)}%
+          </span>
+        )}
+      </div>
+      <p className="ui-track__verdict-text">{rootCause.summary}</p>
+      <div className="ui-track__verdict-meta">
+        <span>证据链 {primary + supporting} 条</span>
+        {ruledOut > 0 && <span>已排除 {ruledOut} 条</span>}
+        {onOpenConclusion && (
+          <button type="button" className="ui-track__link" onClick={onOpenConclusion}>
+            查看完整结论 →
+          </button>
+        )}
+      </div>
+    </section>
+  )
+}
+
+/** 假设：分组计数 + 点开看支撑证据（已排除的置灰但不隐藏） */
+function HypothesisSection({
+  hypotheses,
+  evidence,
+  onCitationClick,
+}: {
+  hypotheses: AgentSession['hypotheses']
+  evidence: Evidence[]
+  onCitationClick?: (evidenceId: string) => void
+}) {
+  const [open, setOpen] = useState<Record<string, boolean>>({})
+  const list = hypotheses ?? []
+  if (list.length === 0) return null
+
+  const evidenceById = new Map(evidence.map((item) => [item.id, item]))
+  const confirmed = list.filter((h) => h.status === 'confirmed').length
+  const ruled = list.filter((h) => h.status === 'ruled_out').length
+  const active = list.length - confirmed - ruled
+
+  return (
+    <section className="ui-track__hyp">
+      <div className="ui-track__section-title ui-track__section-title--inline">
+        假设（{list.length}）
+        <span className="ui-track__hyp-counts">
+          {confirmed > 0 && <span className="ui-track__hyp-count ui-track__hyp-count--ok">已证实 {confirmed}</span>}
+          {active > 0 && <span className="ui-track__hyp-count ui-track__hyp-count--active">待验证 {active}</span>}
+          {ruled > 0 && <span className="ui-track__hyp-count ui-track__hyp-count--ruled">已排除 {ruled}</span>}
+        </span>
+      </div>
+      <ul className="ui-hyplist">
+        {list.map((hypothesis, index) => {
+          const expanded = Boolean(open[hypothesis.id])
+          const tone =
+            hypothesis.status === 'confirmed' ? 'ok' : hypothesis.status === 'ruled_out' ? 'ruled' : 'active'
+          const statusText =
+            hypothesis.status === 'confirmed' ? '已证实' : hypothesis.status === 'ruled_out' ? '已排除' : '待验证'
+          const refs = hypothesis.evidenceIds
+            .map((id) => evidenceById.get(id))
+            .filter((item): item is Evidence => Boolean(item))
+          return (
+            <li key={hypothesis.id} className={`ui-hyp ui-hyp--${tone}`}>
+              <button
+                type="button"
+                className="ui-hyp__head"
+                aria-expanded={expanded}
+                onClick={() => setOpen((prev) => ({ ...prev, [hypothesis.id]: !expanded }))}
+              >
+                <span className="ui-hyp__dot" aria-hidden />
+                <span className="ui-hyp__text">{hypothesis.statement}</span>
+                <span className={`ui-hyp__status ui-hyp__status--${tone}`}>{statusText}</span>
+                <span className="ui-hyp__meta">
+                  H{index + 1} · 证据 {refs.length}
+                </span>
+                <span className="ui-hyp__caret" aria-hidden>
+                  {expanded ? '▾' : '▸'}
+                </span>
+              </button>
+              {expanded && (
+                <div className="ui-hyp__body">
+                  {refs.length === 0 ? (
+                    <div className="ui-track__hint">还没有挂到该假设的证据</div>
+                  ) : (
+                    <ul className="ui-hyp__refs">
+                      {refs.map((item) => (
+                        <li key={item.id}>
+                          <button
+                            type="button"
+                            className="ui-hyp__ref"
+                            onClick={() => onCitationClick?.(item.id)}
+                            title={item.summary}
+                          >
+                            <span className="ui-hyp__ref-skill">{item.sourceSkill ?? item.type}</span>
+                            <span className="ui-hyp__ref-summary">{summarize(item.summary, 60)}</span>
+                            <span className="ui-hyp__ref-conf">{Math.round((item.confidence ?? 0) * 100)}%</span>
+                          </button>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </div>
+              )}
+            </li>
+          )
+        })}
+      </ul>
+    </section>
+  )
+}
+
+/** 轨迹：关键项优先，其余折叠成一行计数；每项带相对耗时条 */
+function TraceSection({
+  trace,
+  running,
+}: {
+  trace: TraceItem[]
+  running: boolean
+}) {
+  const [filter, setFilter] = useState<TraceFilter>('key')
+  const [expandRest, setExpandRest] = useState(false)
+
+  const failCount = trace.filter((item) => item.status === 'fail').length
+  const writeCount = trace.filter((item) => (item.risk ?? 'readonly') !== 'readonly').length
+  const evidenceCount = trace.filter((item) => item.evidenceIds.length > 0).length
+
+  const keyItems = trace.filter(isKeyCall)
+  const rest = trace.filter((item) => !isKeyCall(item))
+
+  const shown =
+    filter === 'key'
+      ? keyItems
+      : filter === 'fail'
+        ? trace.filter((item) => item.status === 'fail')
+        : filter === 'write'
+          ? trace.filter((item) => (item.risk ?? 'readonly') !== 'readonly')
+          : filter === 'evidence'
+            ? trace.filter((item) => item.evidenceIds.length > 0)
+            : trace
+
+  const maxDuration = Math.max(1, ...shown.map((item) => item.durationMs ?? 0))
+
+  const chips: { key: TraceFilter; label: string; count?: number }[] = [
+    { key: 'key', label: '关键' },
+    { key: 'fail', label: '异常', count: failCount },
+    { key: 'write', label: '变更', count: writeCount },
+    { key: 'evidence', label: '产出证据', count: evidenceCount },
+    { key: 'all', label: '全部' },
+  ]
+
+  return (
+    <section className="ui-track__trace">
+      <div className="ui-track__section-title ui-track__section-title--inline">
+        执行轨迹（{trace.length}）
+        {running && trace.some((item) => item.status === 'running') && (
+          <span className="ui-track__live">进行中</span>
+        )}
+      </div>
+
+      <div className="ui-tracefilter" role="tablist" aria-label="执行轨迹筛选">
+        {chips.map((chip) => (
+          <button
+            key={chip.key}
+            type="button"
+            role="tab"
+            aria-selected={filter === chip.key}
+            className={`ui-tracefilter__chip${filter === chip.key ? ' ui-tracefilter__chip--active' : ''}`}
+            onClick={() => setFilter(chip.key)}
+            disabled={chip.count === 0 && chip.key !== 'key' && chip.key !== 'all'}
+          >
+            {chip.label}
+            {typeof chip.count === 'number' && chip.count > 0 && (
+              <span className="ui-tracefilter__count">{chip.count}</span>
+            )}
+          </button>
+        ))}
+      </div>
+
+      {shown.length === 0 ? (
+        <div className="ui-track__empty">{running ? '正在采集证据…' : '没有符合条件的调用'}</div>
+      ) : (
+        <ul className="ui-tracelist">
+          {shown.map((item) => (
+            <li key={item.toolCallId} className={`ui-tracelist__row ui-tracelist__row--${item.status}`}>
+              <span className="ui-tracelist__status" aria-hidden>
+                {item.status === 'ok' ? '✓' : item.status === 'fail' ? '✗' : '●'}
+              </span>
+              <div className="ui-tracelist__body">
+                <div className="ui-tracelist__head">
+                  <span className="ui-tracelist__name">{item.name}</span>
+                  {item.risk && item.risk !== 'readonly' && (
+                    <span className={`risk-badge risk-badge--${item.risk}`}>{RISK_LABEL[item.risk] ?? item.risk}</span>
+                  )}
+                  <span className="ui-tracelist__duration">{item.durationMs != null ? fmtDuration(item.durationMs) : '—'}</span>
+                </div>
+                {item.status !== 'running' && (
+                  <span className="ui-tracelist__bar" aria-hidden>
+                    <span
+                      className={`ui-tracelist__bar-fill ui-tracelist__bar-fill--${item.status}`}
+                      style={{ width: `${Math.max(4, ((item.durationMs ?? 0) / maxDuration) * 100)}%` }}
+                    />
+                  </span>
+                )}
+                {(item.error || item.evidenceIds.length > 0) && (
+                  <div className="ui-tracelist__notes">
+                    {item.error && <span className="ui-tracelist__error">{item.error}</span>}
+                    {item.evidenceIds.map((id) => (
+                      <span key={id} className="ui-tracelist__evidence">
+                        证据 {id}
+                      </span>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </li>
+          ))}
+        </ul>
+      )}
+
+      {filter === 'key' && rest.length > 0 && (
+        <div className="ui-tracerest">
+          <button type="button" className="ui-tracerest__toggle" onClick={() => setExpandRest((v) => !v)}>
+            {expandRest ? '▾' : '▸'} 另有 {rest.length} 次只读调用（全部成功）
+          </button>
+          {expandRest && (
+            <ul className="ui-tracelist ui-tracelist--compact">
+              {rest.map((item) => (
+                <li key={item.toolCallId} className="ui-tracelist__row ui-tracelist__row--ok">
+                  <span className="ui-tracelist__status" aria-hidden>
+                    ✓
+                  </span>
+                  <div className="ui-tracelist__body">
+                    <div className="ui-tracelist__head">
+                      <span className="ui-tracelist__name">{item.name}</span>
+                      <span className="ui-tracelist__duration">
+                        {item.durationMs != null ? fmtDuration(item.durationMs) : '—'}
+                      </span>
+                    </div>
+                  </div>
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      )}
+    </section>
+  )
 }
 
 export function ExecutionTrackPanel({
@@ -182,27 +513,53 @@ export function ExecutionTrackPanel({
   running,
   session,
   progress,
+  onOpenConclusion,
+  onAbort,
+  aborting,
+  onCitationClick,
 }: {
   events: TimelineEvent[]
   running: boolean
   session?: AgentSession
-  /** 调查阶段进度（会话状态推导），钉在面板顶部展示执行进展 */
+  /** 调查阶段进度（会话状态推导），拼进顶部状态条 */
   progress?: InvestigationProgress | null
+  /** 打开正文底部的完整结论 */
+  onOpenConclusion?: () => void
+  /** 中止执行（停滞提示里的动作） */
+  onAbort?: () => void
+  aborting?: boolean
+  /** 点击证据 → 右栏证据 Tab 定位 */
+  onCitationClick?: (evidenceId: string) => void
 }) {
-
-  const toolCalls = useMemo(() => buildToolCalls(events), [events])
-  const milestones = useMemo(
-    () => buildMilestones(events, session, progress),
-    [events, session, progress],
-  )
-  const stepTools = useMemo(() => groupCallsByStep(events, toolCalls), [events, toolCalls])
+  const trace = useMemo(() => buildTrace(events), [events])
+  const milestones = useMemo(() => buildMilestones(events, session, progress), [events, session, progress])
   const thinkingLog = useMemo(() => buildThinkingSegments(events, 'track-think'), [events])
-  // 展开态：流式中 / 结论 默认展开；过程推理完成后折叠；用户手动操作优先并 pin 住
+  const hypotheses = session?.hypotheses ?? []
+  const plan = session?.plan ?? []
+
+  const now = useTick(running)
+  const startedAt = events[0]?.timestamp ? new Date(events[0].timestamp).getTime() : undefined
+  const lastAt = events[events.length - 1]?.timestamp
+    ? new Date(events[events.length - 1].timestamp).getTime()
+    : undefined
+  const elapsedMs = startedAt ? now - startedAt : 0
+  const idleMs = lastAt ? now - lastAt : 0
+  const stalled = running && idleMs > STALL_THRESHOLD_MS
+
+  const status = session?.status
+  const tone = (status && STATUS_TONE[status]) ?? 'idle'
+  const finished = status === 'concluded' || status === 'closed'
+  const writeCount = trace.filter((item) => (item.risk ?? 'readonly') !== 'readonly').length
+  const failCount = trace.filter((item) => item.status === 'fail').length
+
+  // 思考记录：运行中展开实时那段，结束后折叠成一行；用户手动操作优先
+  const [showThinking, setShowThinking] = useState<boolean | null>(null)
+  const thinkingVisible = showThinking ?? running
   const [thinkOverrides, setThinkOverrides] = useState<Record<string, boolean>>({})
-  const thinkOpen = (entry: ThinkingSegment) =>
-    thinkOverrides[entry.id] ?? (entry.live || entry.kind === 'answer')
+  const thinkOpen = (entry: ThinkingSegment) => thinkOverrides[entry.id] ?? entry.live
   const toggleThink = (entry: ThinkingSegment) =>
     setThinkOverrides((prev) => ({ ...prev, [entry.id]: !thinkOpen(entry) }))
+
   // 实时条目正文自动跟随最新一行
   const liveBodyRef = useRef<HTMLDivElement | null>(null)
   const liveText = thinkingLog.find((entry) => entry.live)?.text
@@ -211,36 +568,92 @@ export function ExecutionTrackPanel({
     if (el) el.scrollTop = el.scrollHeight
   }, [liveText])
 
-  const totalDuration = toolCalls.reduce((sum, c) => sum + (c.durationMs ?? 0), 0)
-  const failCount = toolCalls.filter((c) => c.status === 'fail').length
-  const writeCalls = toolCalls.filter((c) => (c.risk ?? 'readonly') !== 'readonly')
-  const highestRisk = toolCalls.reduce(
-    (acc, c) => Math.max(acc, RISK_ORDER.indexOf(c.risk ?? 'readonly')),
-    0,
-  )
-  const skills = Array.from(new Set(toolCalls.map((c) => c.skill).filter(Boolean)))
+  const thinkingChars = thinkingLog.reduce((sum, entry) => sum + entry.text.length, 0)
 
   return (
     <div className="ui-track">
       <div className="ui-track__body">
-        <div className="ui-track__sticky">
+        <div className="ui-track__status">
+          <span className={`ui-track__state ui-track__state--${tone}`}>
+            {tone === 'run' && <span className="ui-pulse-dot" />}
+            {(status && STATUS_LABEL[status]) ?? '未知状态'}
+          </span>
           {progress && (
-            <div className="ui-track__progress">
-              <span className="ui-track__progress-label">
-                <span className="ui-pulse-dot" />第 {progress.step}/{progress.total} 步 · {progress.label}
-              </span>
-              <span className="ui-track__progress-track">
-                <span className="ui-track__progress-fill" style={{ width: `${Math.max(4, Math.min(100, progress.percent))}%` }} />
-              </span>
-            </div>
+            <span className="ui-track__status-step">
+              第 {progress.step}/{progress.total} 步 · {progress.label}
+            </span>
+          )}
+          {trace.length > 0 && (
+            <span className="ui-track__status-calls">
+              {trace.length} 次调用
+              <span className="ui-track__status-sep">·</span>只读 {trace.length - writeCount}
+              {writeCount > 0 && (
+                <>
+                  <span className="ui-track__status-sep">·</span>变更 {writeCount}
+                </>
+              )}
+              {failCount > 0 && (
+                <>
+                  <span className="ui-track__status-sep">·</span>
+                  <span className="ui-track__status-fail">失败 {failCount}</span>
+                </>
+              )}
+            </span>
           )}
         </div>
 
-          <div className="ui-track__section-title">执行里程碑</div>
-          <ol className="ui-track__steps">
-            {milestones.map((m, i) => {
-              const calls = stepTools[m.key] ?? []
-              return (
+        {/* 会话在跑时给「还活着」的证据：已运行多久、上次活动多久前；超过阈值转为停滞提示 */}
+        {running && (
+          <div className={`ui-track__liveness${stalled ? ' ui-track__liveness--stall' : ''}`}>
+            <span className="ui-track__liveness-text">
+              已运行 {fmtDuration(elapsedMs)}
+              <span className="ui-track__status-sep">·</span>
+              {stalled ? `${fmtDuration(idleMs)} 无新输出` : `上次活动 ${fmtDuration(idleMs)} 前`}
+            </span>
+            {stalled && onAbort && (
+              <button type="button" className="ui-track__abort" onClick={onAbort} disabled={aborting}>
+                {aborting ? '正在中止…' : '中止'}
+              </button>
+            )}
+          </div>
+        )}
+
+        {running && progress && (
+          <span className="ui-track__progress-track">
+            <span
+              className="ui-track__progress-fill"
+              style={{ width: `${Math.max(4, Math.min(100, progress.percent))}%` }}
+            />
+          </span>
+        )}
+
+        {session && <VerdictSection session={session} onOpenConclusion={onOpenConclusion} />}
+
+        <HypothesisSection hypotheses={hypotheses} evidence={session?.evidence ?? []} onCitationClick={onCitationClick} />
+
+        {plan.length > 0 ? (
+          <section className="ui-track__plan">
+            <div className="ui-track__section-title ui-track__section-title--inline">
+              Agent 待办（{plan.length}）
+              {finished && <span className="ui-track__plan-done">已完成</span>}
+            </div>
+            <ol className="ui-todolist">
+              {plan.map((item, index) => (
+                <li key={`${index}-${item.slice(0, 12)}`} className={`ui-todo${finished ? ' ui-todo--done' : ''}`}>
+                  <span className="ui-todo__box" aria-hidden>
+                    {finished ? '✓' : ''}
+                  </span>
+                  <span className="ui-todo__text">{item}</span>
+                </li>
+              ))}
+            </ol>
+            {!finished && <div className="ui-track__hint">清单由 Agent 在每轮规划中重写；勾选状态以会话收尾为准。</div>}
+          </section>
+        ) : (
+          <>
+            <div className="ui-track__section-title">执行里程碑</div>
+            <ol className="ui-track__steps">
+              {milestones.map((m, i) => (
                 <li key={m.key} className={`ui-track__step ui-track__step--${m.status}`}>
                   <span className="ui-track__step-dot">{m.status === 'done' ? '✓' : i + 1}</span>
                   <div className="ui-track__step-body">
@@ -251,105 +664,74 @@ export function ExecutionTrackPanel({
                       {m.time && <span className="ui-track__step-time">{m.time}</span>}
                     </div>
                     <div className="ui-track__step-note">{m.note}</div>
-                    {calls.length > 0 && (
-                      <ul className="ui-track__step-tools">
-                        {calls.map((c) => (
-                          <li key={c.toolCallId} className={`ui-track__tool ui-track__tool--${c.status}`}>
-                            <span className="ui-track__tool-status">
-                              {c.status === 'ok' ? '✓' : c.status === 'fail' ? '✗' : '●'}
-                            </span>
-                            <span className="ui-track__tool-name">{c.name}</span>
-                            <span className="ui-track__tool-meta">
-                              {c.risk && c.risk !== 'readonly' && (
-                                <span className="ui-track__call-risk">{RISK_LABEL[c.risk] ?? c.risk}</span>
-                              )}
-                              {c.durationMs != null && <span className="t">{c.durationMs}ms</span>}
-                            </span>
-                          </li>
-                        ))}
-                      </ul>
-                    )}
                   </div>
                 </li>
-              )
-            })}
-          </ol>
+              ))}
+            </ol>
+          </>
+        )}
 
-          <div className="ui-track__section-title">思考记录（{thinkingLog.length}）</div>
-          {thinkingLog.length === 0 ? (
-            // 跑动中但还没有推理输出：在这里给出「还活着」的信号，而不是再开一块悬浮卡片
-            <div className="ui-track__empty">{running ? 'Agent 正在思考…' : '暂无思考记录'}</div>
-          ) : (
-            <ul className="ui-thinklog">
-              {thinkingLog.map((entry, index) => {
-                const open = thinkOpen(entry)
-                return (
-                  <li
-                    key={entry.id}
-                    className={`ui-thinklog__item${open ? ' ui-thinklog__item--open' : ''}${entry.live ? ' ui-thinklog__item--live' : ''}`}
-                  >
-                    <button
-                      type="button"
-                      className="ui-thinklog__head"
-                      aria-expanded={open}
-                      onClick={() => toggleThink(entry)}
+        <TraceSection trace={trace} running={running} />
+
+        <section className="ui-track__thinking">
+          <button
+            type="button"
+            className="ui-track__section-title ui-track__section-title--button"
+            aria-expanded={thinkingVisible}
+            onClick={() => setShowThinking(!thinkingVisible)}
+          >
+            思考记录（{thinkingLog.length}）
+            <span className="ui-track__thinking-meta">
+              {thinkingChars > 0 ? `${(thinkingChars / 1000).toFixed(1)}k 字` : ''}
+            </span>
+            <span className="ui-track__caret" aria-hidden>
+              {thinkingVisible ? '▾' : '▸'}
+            </span>
+          </button>
+          {thinkingVisible &&
+            (thinkingLog.length === 0 ? (
+              <div className="ui-track__empty">{running ? 'Agent 正在思考…' : '暂无思考记录'}</div>
+            ) : (
+              <ul className="ui-thinklog">
+                {thinkingLog.map((entry, index) => {
+                  const open = thinkOpen(entry)
+                  return (
+                    <li
+                      key={entry.id}
+                      className={`ui-thinklog__item${open ? ' ui-thinklog__item--open' : ''}${entry.live ? ' ui-thinklog__item--live' : ''}`}
                     >
-                      <span className="ui-thinklog__idx">{index + 1}</span>
-                      <span className="ui-thinklog__time">{entry.timestamp ? clock(entry.timestamp) : '实时'}</span>
-                      <span className="ui-thinklog__summary">{summarize(entry.text)}</span>
-                      {entry.kind === 'answer' && <span className="ui-thinklog__badge">结论</span>}
-                      <span className="ui-thinklog__caret">{open ? '▾' : '▸'}</span>
-                    </button>
-                    {open && (
-                      <div className="ui-thinklog__body" ref={entry.live ? liveBodyRef : undefined}>
-                        <Markdown>{entry.text}</Markdown>
-                        {entry.live && <span className="ui-track__cursor" />}
-                      </div>
-                    )}
-                  </li>
-                )
-              })}
-            </ul>
-          )}
-
-          <div className="ui-track__info">
-            <div className="ui-track__info-row">
-              <span>对象</span>
-              <b>{session?.subject ?? '—'}</b>
-            </div>
-            <div className="ui-track__info-row">
-              <span>技能</span>
-              <b>{skills.length > 0 ? skills.join(' / ') : '—'}</b>
-            </div>
-            <div className="ui-track__info-row">
-              <span>工具调用</span>
-              <b>
-                {toolCalls.length} 次 · 只读 {toolCalls.length - writeCalls.length} · 变更 {writeCalls.length}
-              </b>
-            </div>
-            <div className="ui-track__info-row">
-              <span>风险等级</span>
-              <b className={highestRisk > 0 ? 'ui-track__info-risk' : undefined}>
-                {highestRisk > 0 ? `${RISK_LABEL[RISK_ORDER[highestRisk]]} × ${writeCalls.length}` : '只读'}
-              </b>
-            </div>
-            <div className="ui-track__info-row">
-              <span>证据</span>
-              <b>{session?.evidence.length ?? 0} 条</b>
-            </div>
-            <div className="ui-track__summary">
-              <span>总耗时 {totalDuration}ms</span>
-              <span>{failCount > 0 ? `失败 ${failCount} 次` : '全部成功'}</span>
-            </div>
-          </div>
-        </div>
+                      <button
+                        type="button"
+                        className="ui-thinklog__head"
+                        aria-expanded={open}
+                        onClick={() => toggleThink(entry)}
+                      >
+                        <span className="ui-thinklog__idx">{index + 1}</span>
+                        <span className="ui-thinklog__time">{entry.timestamp ? clock(entry.timestamp) : '实时'}</span>
+                        <span className="ui-thinklog__summary">{summarize(entry.text)}</span>
+                        {entry.kind === 'answer' && <span className="ui-thinklog__badge">结论</span>}
+                        <span className="ui-thinklog__caret">{open ? '▾' : '▸'}</span>
+                      </button>
+                      {open && (
+                        <div className="ui-thinklog__body" ref={entry.live ? liveBodyRef : undefined}>
+                          <Markdown>{entry.text}</Markdown>
+                          {entry.live && <span className="ui-track__cursor" />}
+                        </div>
+                      )}
+                    </li>
+                  )
+                })}
+              </ul>
+            ))}
+        </section>
+      </div>
     </div>
   )
 }
 
 /** 审计 Tab：逐次技能调用的时间 / 风险 / 参数（由右栏「审计」承载） */
 export function AuditCallList({ events, session }: { events: TimelineEvent[]; session?: AgentSession }) {
-  const toolCalls = useMemo(() => buildToolCalls(events), [events])
+  const toolCalls = useMemo(() => buildTrace(events), [events])
   const failCount = toolCalls.filter((c) => c.status === 'fail').length
 
   return (

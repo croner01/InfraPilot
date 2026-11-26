@@ -13,6 +13,16 @@ export type PanelTab =
   | 'capabilities'
 
 /**
+ * 会话状态 → 打开会话时右栏默认展开哪一格。
+ *
+ * 只有「等待审批」需要抢占焦点：此刻用户要先看修复方案才能决定批不批；
+ * 其余状态一律落到「追踪」（改造后结论与假设已置顶，运行中与已结束都适用）。
+ */
+export function defaultPanelForStatus(status: string | undefined): PanelTab {
+  return status === 'awaiting_approval' ? 'remediation' : 'track'
+}
+
+/**
  * 面板顺序对齐主流 Agent 工作台（追踪 → 证据 → 产物 → 指标 → 能力 → 计划 → 修复 → 审计）：
  * 把「过程」放在最前、「证据/产物/指标」居中、「变更与审计」收尾，
  * 与右侧竖排图标栏的浏览动线一致。
@@ -105,8 +115,8 @@ export function RightPanel({
           type="button"
           className="ui-right-panel__handle"
           onClick={toggleCollapse}
-          title="展开右栏"
-          aria-label="展开右栏"
+          title="展开上下文面板"
+          aria-label="展开上下文面板"
         >
           <span className="ui-right-panel__handle-arrow">◂</span>
           <span className="ui-right-panel__handle-text">上下文</span>
@@ -129,15 +139,25 @@ export function RightPanel({
       </div>
 
       <div className="ui-right-panel__main">
-        <div className="ui-right-panel__body">{content[activeTab]}</div>
-        <nav className="ui-rail" aria-label="会话上下文切换">
+        <div
+          className="ui-right-panel__body"
+          role="tabpanel"
+          id={`panel-${activeTab}`}
+          aria-labelledby={`tab-${activeTab}`}
+        >
+          {content[activeTab]}
+        </div>
+        <nav className="ui-rail" aria-label="会话上下文切换" role="tablist" aria-orientation="vertical">
           {visibleTabs.map((tab) => (
             <button
               key={tab.key}
               type="button"
+              role="tab"
+              id={`tab-${tab.key}`}
+              aria-selected={tab.key === activeTab}
+              aria-controls={`panel-${tab.key}`}
               className={`ui-rail__item${tab.key === activeTab ? ' ui-rail__item--active' : ''}`}
               onClick={() => changeTab(tab.key)}
-              aria-current={tab.key === activeTab}
               title={tab.label}
             >
               <span className="ui-rail__icon" aria-hidden>

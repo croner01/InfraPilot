@@ -373,3 +373,32 @@
   color: var(--text-3);
   font-variant-numeric: tabular-nums;
 }
+
+/* ---------------- 会话画像（对象 / 技能 / 最高风险） ---------------- */
+.ui-panel__facts {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.ui-panel__fact {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  font-size: 11.5px;
+  padding: 5px 9px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg);
+}
+.ui-panel__fact > span {
+  flex: 0 0 auto;
+  color: var(--text-3);
+}
+.ui-panel__fact > b {
+  min-width: 0;
+  color: var(--text);
+  font-weight: 500;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}

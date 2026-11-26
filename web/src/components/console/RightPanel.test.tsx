@@ -49,7 +49,7 @@ describe('RightPanel', () => {
     const onToggleCollapse = vi.fn()
     const user = userEvent.setup()
     render(<RightPanel {...base} collapsed onToggleCollapse={onToggleCollapse} />)
-    const handle = screen.getByRole('button', { name: '展开执行跟踪' })
+    const handle = screen.getByRole('button', { name: '展开上下文面板' })
     expect(handle.className).toContain('ui-right-panel__handle')
     await user.click(handle)
     expect(onToggleCollapse).toHaveBeenCalledTimes(1)
@@ -57,7 +57,7 @@ describe('RightPanel', () => {
 
   it('hides the reopen handle while expanded', () => {
     render(<RightPanel {...base} />)
-    expect(screen.queryByRole('button', { name: '展开执行跟踪' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: '展开上下文面板' })).not.toBeInTheDocument()
   })
 
   it('supports controlled active tab and collapse', async () => {

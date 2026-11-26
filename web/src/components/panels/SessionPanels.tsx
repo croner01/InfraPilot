@@ -18,6 +18,9 @@ import './session-panels.css'
  * 原「会话页 Tab 行」下线后，这些内容统一收进右栏，随 Tab 激活时才挂载请求数据。
  */
 
+/** 风险等级由低到高，用于取「最高风险」 */
+const RISK_ORDER = ['readonly', 'low', 'medium', 'high', 'critical']
+
 function Empty({ icon, message }: { icon: string; message: string }) {
   return (
     <div className="ui-panel-empty">
@@ -240,8 +243,32 @@ export function MetricsPanel({ session }: { session: AgentSession }) {
     { label: '失败调用', value: String(failed) },
   ]
 
+  // 「对象 / 技能 / 最高风险」原在追踪面板底部，改造后迁到这里：
+  // 它们是汇总统计，不该占用追踪面板的黄金位置。
+  const skills = Array.from(new Set(calls.map((call) => call.skill).filter(Boolean)))
+  const highestRisk = calls.reduce((acc, call) => {
+    const level = ((call as any).risk?.level as string) ?? 'readonly'
+    return Math.max(acc, RISK_ORDER.indexOf(level))
+  }, 0)
+
   return (
     <div className="ui-panel">
+      <div className="ui-panel__section-title">会话画像</div>
+      <div className="ui-panel__facts">
+        <div className="ui-panel__fact">
+          <span>对象</span>
+          <b>{session.subject ?? '—'}</b>
+        </div>
+        <div className="ui-panel__fact">
+          <span>技能</span>
+          <b>{skills.length > 0 ? skills.join(' / ') : '—'}</b>
+        </div>
+        <div className="ui-panel__fact">
+          <span>最高风险</span>
+          <b>{highestRisk > 0 ? RISK_ORDER[highestRisk] : '只读'}</b>
+        </div>
+      </div>
+
       <div className="ui-panel__section-title">会话指标</div>
       <div className="ui-metrics">
         {kpis.map((kpi) => (

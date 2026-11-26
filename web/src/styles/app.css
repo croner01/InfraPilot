@@ -246,9 +246,12 @@ body {
   background: var(--bg-body);
 }
 
-/* 会话视图内容区：作为对话的唯一滚动容器，避免 chatEnd.scrollIntoView 把整个
-   Workspace 滚动导致顶栏（含「跟踪」折叠开关）被顶出可视区 */
+/* 会话视图内容区：唯滚动容器是内层 .ui-conversation（滚动跟随由 useStickToBottom 驱动），
+   这里只做纵向布局，并作为「回到最新」浮标的定位参照 —— 不要在这里加 overflow，否则出现双层滚动 */
+/* 会话视图内容区：滚动容器是内层 .ui-conversation，这里只负责布局并作为
+   「回到最新」浮标的定位参照（不要在这里加 overflow，否则会出现双层滚动条） */
 .main__content--chat {
+  position: relative;
   flex: 1;
   min-height: 0;
   display: flex;

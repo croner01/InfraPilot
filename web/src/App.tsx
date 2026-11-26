@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, useCallback } from "react";
+import { useEffect, useMemo, useRef, useState, useCallback } from "react";
 import {
   createSession,
   cancelSession,
@@ -27,6 +27,8 @@ import {
 import type { OnError, SessionAllowEntry } from "./lib/api.js";
 import { ArtifactsPanel, AuditPanel, CapabilitiesPanel, MetricsPanel, PlanPanel, RemediationPanel } from "./components/panels/SessionPanels.js";
 import { AppGallery, type AppTemplate } from "./components/AppGallery.js";
+import { JumpToLatest } from "./components/conversation/JumpToLatest.js";
+import { useStickToBottom } from "./lib/use-stick-to-bottom.js";
 import { KnowledgePage } from "./components/KnowledgePage.js";
 import { TopologyPage } from "./components/TopologyPage.js";
 import { SettingsPage } from "./components/SettingsPage.js";
@@ -39,7 +41,7 @@ import { TopBar } from "./components/console/TopBar.js";
 import { SideNav } from "./components/console/SideNav.js";
 import { SessionColumn } from "./components/console/SessionColumn.js";
 import { Workspace } from "./components/console/Workspace.js";
-import { RightPanel, type PanelTab } from "./components/console/RightPanel.js";
+import { RightPanel, defaultPanelForStatus, type PanelTab } from "./components/console/RightPanel.js";
 import { ConclusionCard } from "./components/conclusion/ConclusionCard.js";
 import { EvidenceList } from "./components/panels/EvidenceList.js";
 import { AlertCenter } from "./components/alerts/AlertCenter.js";
@@ -124,7 +126,6 @@ export default function App() {
   }, []);
   const wsRef = useRef<WebSocket | null>(null);
   const chatEndRef = useRef<HTMLDivElement | null>(null);
-  const chatScrollRef = useRef<HTMLDivElement | null>(null);
 
   const currentSession = sessions.find((s) => s.id === currentId);
 
@@ -141,6 +142,20 @@ export default function App() {
   const statusMessage = currentSession ? STATUS_MESSAGE[currentSession.status] : undefined;
   // 进度取「事件流 / 会话状态」中更靠后的阶段：事件实时到达，状态可能滞后一轮刷新
   const sessionProgress = progressFromEvents(events, currentSession?.status);
+  // 正文跟随最新：贴底时随内容高度自动跟随；用户上滑则暂停并累计新内容条数
+  // 计数口径排除流式增量（一个 token 一条事件会把「N 条新内容」冲成几百），只数「块」
+  const chatActivity = useMemo(
+    () => events.reduce((count, event) => (event.type === "assistant_delta" ? count : count + 1), 0),
+    [events],
+  );
+  const {
+    scrollRef: chatScrollRef,
+    contentRef: chatContentRef,
+    stuck: chatStuck,
+    newCount: chatNewCount,
+    handleScroll: handleChatScroll,
+    scrollToLatest,
+  } = useStickToBottom({ activity: chatActivity, resetKey: currentId });
 
   const [alerts, setAlerts] = useState<Alert[]>([]);
   const [alertsLoading, setAlertsLoading] = useState(true);
@@ -272,12 +287,8 @@ export default function App() {
     };
   }, [currentId, notify, refreshSessions]);
 
-  // Auto scroll chat —— 只滚动对话容器，避免把 Workspace（含顶栏折叠开关）一起滚上去
-  useEffect(() => {
-    if (!running) return;
-    const el = chatScrollRef.current;
-    if (el) el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
-  }, [events, running]);
+  // 滚动跟随由 useStickToBottom 负责：内容高度变化（流式/卡片展开）即时贴底，
+  // 用户上滑则暂停跟随，右下角浮出「回到最新」。此处不再手写 scrollTo。
 
   // 恢复上次打开的会话：刷新后重新拉取详情与时间线
   const restoredRef = useRef(false);
@@ -334,6 +345,8 @@ export default function App() {
     setCurrentId(id);
     // 先清空，避免历史事件返回前串显上一个会话的内容
     setEvents([]);
+    // 打开会话时右栏落回该状态最该看的面板（等待审批 → 修复方案，其余 → 追踪）
+    setRightTab(defaultPanelForStatus(sessions.find((s) => s.id === id)?.status));
     const [s, events] = await Promise.all([
       getSession(id),
       fetchSessionEvents(id, (err) => notify(err.message)),
@@ -669,7 +682,7 @@ export default function App() {
                   rightPanelOpen={rightPanelOpen}
                   onToggleRightPanel={() => setRightPanelOpen((v) => !v)}
                 />
-                <div className="main__content main__content--chat" ref={chatScrollRef}>
+                <div className="main__content main__content--chat">
                   <Conversation
                     events={events}
                     loading={loading && events.length === 0}
@@ -695,7 +708,12 @@ export default function App() {
                       />
                     )}
                     chatEndRef={chatEndRef}
+                    scrollRef={chatScrollRef}
+                    contentRef={chatContentRef}
+                    onScroll={handleChatScroll}
+                    followStuck={chatStuck}
                   />
+                  {!chatStuck && <JumpToLatest newCount={chatNewCount} onClick={scrollToLatest} />}
                 </div>
                 <div className="composer">
                     <div className="composer__row">
@@ -873,6 +891,10 @@ export default function App() {
                 running={running}
                 session={currentSession}
                 progress={sessionProgress}
+                onOpenConclusion={scrollToLatest}
+                onAbort={handleStop}
+                aborting={stopping}
+                onCitationClick={handleCitationClick}
               />
             }
             evidence={<EvidenceList evidence={currentSession.evidence} highlightId={highlightEvidenceId} />}

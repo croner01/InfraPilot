@@ -444,3 +444,568 @@
   line-height: 1.6;
   padding-top: 6px;
 }
+
+/* ==========================================================================
+   信息分层改造：状态条 / 结论 / 假设 / 待办 / 关键轨迹 / 折叠的思考记录
+   ========================================================================== */
+
+/* ---- 状态条：一行说清「什么状态 · 走到哪 · 用了多久 · 调了几次」 ---- */
+.ui-track__status {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--bg);
+}
+.ui-track__state {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11.5px;
+  font-weight: 600;
+  padding: 1px 8px;
+  border-radius: 999px;
+}
+.ui-track__state--run {
+  color: var(--accent);
+  background: var(--accent-soft);
+}
+.ui-track__state--warn {
+  color: #b45309;
+  background: #fef3c7;
+}
+.ui-track__state--ok {
+  color: var(--success);
+  background: var(--success-soft);
+}
+.ui-track__state--idle {
+  color: var(--text-2);
+  background: var(--panel);
+  border: 1px solid var(--border);
+}
+.ui-track__status-step {
+  font-size: 11.5px;
+  color: var(--text-2);
+}
+.ui-track__status-calls {
+  font-size: 11px;
+  color: var(--text-3);
+  font-variant-numeric: tabular-nums;
+}
+.ui-track__status-sep {
+  margin: 0 4px;
+  color: var(--border-strong);
+}
+.ui-track__status-fail {
+  color: #b91c1c;
+}
+
+/* 停滞感知：久了没输出要和「正在跑」视觉上分开，并给出中止入口 */
+.ui-track__liveness {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: -4px;
+  padding: 0 2px;
+  font-size: 11px;
+  color: var(--text-3);
+  font-variant-numeric: tabular-nums;
+}
+.ui-track__liveness--stall {
+  color: #b45309;
+}
+.ui-track__liveness-text {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+}
+.ui-track__abort {
+  height: 21px;
+  padding: 0 9px;
+  border: 1px solid #fca5a5;
+  border-radius: 999px;
+  background: #fef2f2;
+  color: #b91c1c;
+  font-family: inherit;
+  font-size: 11px;
+  cursor: pointer;
+}
+.ui-track__abort:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+/* 进度条在纵向 flex 里要显式限高，否则 flex:1 会把它拉成一整块 */
+.ui-track__body > .ui-track__progress-track {
+  flex: 0 0 3px;
+  align-self: stretch;
+}
+
+/* ---- 结论：先给判断，再有过程 ---- */
+.ui-track__verdict {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 11px;
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--success);
+  border-radius: var(--radius-md);
+  background: var(--panel);
+}
+.ui-track__section-title--inline {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 0;
+  width: 100%;
+}
+.ui-track__conf {
+  margin-left: auto;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--success);
+  font-variant-numeric: tabular-nums;
+}
+.ui-track__conf--low {
+  color: #b45309;
+}
+.ui-track__verdict-text {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.62;
+  color: var(--text);
+  display: -webkit-box;
+  -webkit-line-clamp: 6;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.ui-track__verdict-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  font-size: 11px;
+  color: var(--text-3);
+}
+.ui-track__link {
+  margin-left: auto;
+  border: none;
+  background: transparent;
+  padding: 0;
+  color: var(--accent);
+  font-family: inherit;
+  font-size: 11px;
+  cursor: pointer;
+}
+.ui-track__link:hover {
+  text-decoration: underline;
+}
+
+/* ---- 假设：紧凑列表，已排除置灰不隐藏 ---- */
+.ui-track__hyp {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.ui-track__hyp-counts {
+  margin-left: auto;
+  display: inline-flex;
+  gap: 6px;
+  font-size: 10.5px;
+}
+.ui-track__hyp-count--ok {
+  color: var(--success);
+}
+.ui-track__hyp-count--active {
+  color: #b45309;
+}
+.ui-track__hyp-count--ruled {
+  color: var(--text-3);
+}
+.ui-hyplist {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.ui-hyp {
+  border: 1px solid var(--border);
+  border-left: 2px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--panel);
+  overflow: hidden;
+}
+.ui-hyp--ok {
+  border-left-color: var(--success);
+}
+.ui-hyp--active {
+  border-left-color: #f59e0b;
+}
+.ui-hyp--ruled {
+  opacity: 0.62;
+}
+.ui-hyp__head {
+  width: 100%;
+  display: grid;
+  grid-template-columns: auto 1fr auto auto auto;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 8px;
+  border: none;
+  background: transparent;
+  text-align: left;
+  font-family: inherit;
+  cursor: pointer;
+}
+.ui-hyp__head:hover {
+  background: var(--bg);
+}
+.ui-hyp__dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--border-strong);
+}
+.ui-hyp--ok .ui-hyp__dot {
+  background: var(--success);
+}
+.ui-hyp--active .ui-hyp__dot {
+  background: #f59e0b;
+}
+.ui-hyp__text {
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ui-hyp--ruled .ui-hyp__text {
+  text-decoration: line-through;
+  text-decoration-color: var(--border-strong);
+  color: var(--text-2);
+}
+.ui-hyp__status {
+  font-size: 10.5px;
+  white-space: nowrap;
+}
+.ui-hyp__status--ok {
+  color: var(--success);
+}
+.ui-hyp__status--active {
+  color: #b45309;
+}
+.ui-hyp__status--ruled {
+  color: var(--text-3);
+}
+.ui-hyp__meta {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  color: var(--text-3);
+  white-space: nowrap;
+}
+.ui-hyp__caret {
+  font-size: 9px;
+  color: var(--text-3);
+}
+.ui-hyp__body {
+  padding: 2px 8px 8px 20px;
+}
+.ui-hyp__refs {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.ui-hyp__ref {
+  width: 100%;
+  display: grid;
+  grid-template-columns: auto 1fr auto;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 6px;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  background: var(--bg);
+  font-family: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.ui-hyp__ref:hover {
+  border-color: var(--accent);
+}
+.ui-hyp__ref-skill {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  color: var(--accent);
+}
+.ui-hyp__ref-summary {
+  font-size: 11px;
+  color: var(--text-2);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ui-hyp__ref-conf {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  color: var(--text-3);
+}
+
+/* ---- Agent 待办：替换固定 4 步里程碑 ---- */
+.ui-track__plan {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.ui-track__plan-done {
+  margin-left: auto;
+  font-size: 10.5px;
+  color: var(--success);
+}
+.ui-todolist {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  counter-reset: todo;
+}
+.ui-todo {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  padding: 4px 2px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text);
+}
+.ui-todo__box {
+  flex: 0 0 auto;
+  width: 13px;
+  height: 13px;
+  margin-top: 2px;
+  border: 1px solid var(--border-strong);
+  border-radius: 3px;
+  font-size: 9px;
+  line-height: 12px;
+  text-align: center;
+  color: var(--success);
+}
+.ui-todo--done .ui-todo__box {
+  border-color: var(--success);
+  background: var(--success-soft);
+}
+.ui-todo--done .ui-todo__text {
+  color: var(--text-2);
+}
+.ui-todo__text {
+  min-width: 0;
+}
+
+/* ---- 执行轨迹：筛选 + 关键项 + 相对耗时条 ---- */
+.ui-track__trace {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.ui-track__live {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 10.5px;
+  color: var(--accent);
+}
+.ui-tracefilter {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.ui-tracefilter__chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 21px;
+  padding: 0 8px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--panel);
+  color: var(--text-2);
+  font-family: inherit;
+  font-size: 10.5px;
+  cursor: pointer;
+}
+.ui-tracefilter__chip--active {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+.ui-tracefilter__chip:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+.ui-tracefilter__count {
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  opacity: 0.85;
+}
+.ui-tracelist {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.ui-tracelist__row {
+  display: grid;
+  grid-template-columns: 12px 1fr;
+  gap: 6px;
+  padding: 5px 7px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--panel);
+}
+.ui-tracelist__row--fail {
+  border-color: #fca5a5;
+  background: #fef2f2;
+}
+.ui-tracelist__status {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  line-height: 1.5;
+  color: var(--success);
+}
+.ui-tracelist__row--fail .ui-tracelist__status {
+  color: #b91c1c;
+}
+.ui-tracelist__row--running .ui-tracelist__status {
+  color: var(--accent);
+}
+.ui-tracelist__body {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.ui-tracelist__head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.ui-tracelist__name {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ui-tracelist__row--fail .ui-tracelist__name {
+  color: #991b1b;
+}
+.ui-tracelist__duration {
+  margin-left: auto;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  color: var(--text-3);
+  font-variant-numeric: tabular-nums;
+}
+.ui-tracelist__bar {
+  display: block;
+  height: 2px;
+  border-radius: 2px;
+  background: var(--border);
+  overflow: hidden;
+}
+.ui-tracelist__bar-fill {
+  display: block;
+  height: 100%;
+  border-radius: 2px;
+  background: var(--accent);
+  opacity: 0.55;
+}
+.ui-tracelist__bar-fill--fail {
+  background: #dc2626;
+  opacity: 0.7;
+}
+.ui-tracelist__notes {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  font-size: 10px;
+}
+.ui-tracelist__error {
+  color: #b91c1c;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 100%;
+}
+.ui-tracelist__evidence {
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-family: var(--font-mono);
+}
+.ui-tracelist--compact .ui-tracelist__row {
+  padding: 3px 7px;
+}
+.ui-tracerest {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.ui-tracerest__toggle {
+  align-self: flex-start;
+  border: none;
+  background: transparent;
+  padding: 2px 0;
+  font-family: inherit;
+  font-size: 10.5px;
+  color: var(--text-3);
+  cursor: pointer;
+}
+.ui-tracerest__toggle:hover {
+  color: var(--accent);
+}
+
+/* ---- 思考记录：整块可折叠，默认只在运行中展开 ---- */
+.ui-track__thinking {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.ui-track__section-title--button {
+  width: 100%;
+  border: none;
+  background: transparent;
+  padding: 0;
+  font-family: inherit;
+  cursor: pointer;
+  text-align: left;
+}
+.ui-track__section-title--button:hover {
+  color: var(--text-2);
+}
+.ui-track__thinking-meta {
+  margin-left: auto;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  color: var(--text-3);
+}
+.ui-track__caret {
+  font-size: 9px;
+  color: var(--text-3);
+}
