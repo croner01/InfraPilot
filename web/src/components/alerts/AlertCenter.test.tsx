@@ -78,4 +78,22 @@ describe('AlertCenter', () => {
     await user.click(screen.getByRole('button', { name: '一键开查' }))
     expect(onInvestigate).toHaveBeenCalledWith('a1')
   })
+
+  it('supports a controlled status filter so the top-bar pill can land on firing alerts', async () => {
+    const onStatusFilterChange = vi.fn()
+    const user = userEvent.setup()
+    render(
+      <AlertCenter
+        alerts={[...alerts, { ...alerts[0], id: 'a2', title: 'db 磁盘占用已恢复', status: 'resolved' }]}
+        loading={false}
+        onInvestigate={() => {}}
+        statusFilter="firing"
+        onStatusFilterChange={onStatusFilterChange}
+      />,
+    )
+    expect(screen.getByText('order-api Pod CrashLoopBackOff')).toBeInTheDocument()
+    expect(screen.queryByText('db 磁盘占用已恢复')).not.toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: '全部' }))
+    expect(onStatusFilterChange).toHaveBeenCalledWith('all')
+  })
 })

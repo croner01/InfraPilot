@@ -46,6 +46,9 @@ interface AlertCenterProps {
   onAcknowledge?: (id: string) => void
   onResolve?: (id: string) => void
   onOpenSession?: (sessionId: string) => void
+  /** 受控状态筛选（顶栏「活跃告警」入口用）：传入后由外部决定，不传则组件内自管 */
+  statusFilter?: AlertStatus | 'all'
+  onStatusFilterChange?: (value: AlertStatus | 'all') => void
 }
 
 export function AlertCenter({
@@ -61,8 +64,12 @@ export function AlertCenter({
   onAcknowledge,
   onResolve,
   onOpenSession,
+  statusFilter: controlledStatusFilter,
+  onStatusFilterChange,
 }: AlertCenterProps) {
-  const [statusFilter, setStatusFilter] = useState<AlertStatus | 'all'>('all')
+  const [internalStatusFilter, setInternalStatusFilter] = useState<AlertStatus | 'all'>('all')
+  const statusFilter = controlledStatusFilter ?? internalStatusFilter
+  const setStatusFilter = onStatusFilterChange ?? setInternalStatusFilter
   const [sourceFilter, setSourceFilter] = useState<AlertSourceType | 'all'>('all')
   const [severityFilter, setSeverityFilter] = useState<AlertItem['severity'] | 'all'>('all')
   const [search, setSearch] = useState('')

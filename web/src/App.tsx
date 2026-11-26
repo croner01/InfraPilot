@@ -52,6 +52,7 @@ import { EmptyWorkspace } from "./components/conversation/EmptyWorkspace.js";
 import type { ViewKey } from "./lib/view.js";
 import { progressFromEvents } from "./lib/progress.js";
 import { mergeTimeline } from "./lib/timeline.js";
+import { pickApprovalTarget } from "./lib/approval-target.js";
 import {
   RUNNING_SESSION_STATUSES,
   sessionStatusClass,
@@ -480,6 +481,25 @@ export default function App() {
   const closedSessions = filteredSessions.filter((s) => s.status === "closed");
 
   const pendingApprovals = sessions.reduce((count, session) => count + session.pendingToolCalls.length, 0);
+
+  /**
+   * 顶栏「待审批」：切到会话页并打开一条待审批会话。
+   * 当前会话本身待审批则原地不动，否则打开最近更新的那条（见 pickApprovalTarget）。
+   */
+  const handleOpenApprovals = () => {
+    setCurrentView("sessions");
+    // 会话清单被搜索词或折叠藏住时，用户看不到跳到了哪条，先复位
+    setSearch("");
+    setSessionListOpen(true);
+    const target = pickApprovalTarget(sessions, currentId);
+    if (!target) return;
+    if (target.id === currentId) {
+      setRightTab(defaultPanelForStatus(target.status));
+    } else {
+      void handleSelect(target.id);
+    }
+  };
+
   const activeAlerts = alerts.filter((alert) => alert.status === "firing").length;
 
   const handleInvestigateAlert = async (alertId: string) => {
@@ -532,6 +552,18 @@ export default function App() {
     handleSelect(sessionId);
   };
 
+  /** 顶栏「活跃告警」：进告警中心并直接落到「待处理」（口径与顶栏数字一致：status === firing） */
+  const handleOpenActiveAlerts = () => {
+    setAlertStatusFilter("firing");
+    setCurrentView("alerts");
+  };
+
+  /** 左侧导航：进告警中心时从「全部」开始，不沿用顶栏入口带来的筛选 */
+  const handleNavigate = (view: ViewKey) => {
+    if (view === "alerts") setAlertStatusFilter("all");
+    setCurrentView(view);
+  };
+
   /** 拓扑节点「一键诊断」：建会话并注入节点上下文 */
   const handleDiagnoseObject = async (ns: string, name: string, kind: string) => {
     setCurrentView("sessions");
@@ -578,6 +610,8 @@ export default function App() {
   const [sessionListOpen, setSessionListOpen] = useState(storedUi.sessionListOpen ?? true);
   const [rightPanelOpen, setRightPanelOpen] = useState(storedUi.rightPanelOpen ?? true);
   const [highlightEvidenceId, setHighlightEvidenceId] = useState<string | null>(null);
+  // 告警中心的状态筛选由这里持有：顶栏「活跃告警」要落到「待处理」，左侧导航进入则从「全部」开始
+  const [alertStatusFilter, setAlertStatusFilter] = useState<Alert["status"] | "all">("all");
 
   // 持久化 UI 状态（会话选择 / 视图 / 右栏），刷新后原样恢复
   useEffect(() => {
@@ -615,6 +649,8 @@ export default function App() {
         connected={connected}
         pendingApprovals={pendingApprovals}
         activeAlerts={activeAlerts}
+        onOpenApprovals={handleOpenApprovals}
+        onOpenAlerts={handleOpenActiveAlerts}
         onNewSession={() => {
           setCurrentView("sessions");
           handleCreate();
@@ -635,7 +671,7 @@ export default function App() {
         }
       />
       <div className="app__body">
-        <SideNav activeView={currentView} alertCount={activeAlerts} onNavigate={setCurrentView} />
+        <SideNav activeView={currentView} alertCount={activeAlerts} onNavigate={handleNavigate} />
         {currentView === "sessions" && (
           <SessionColumn
             activeSessions={activeSessions}
@@ -657,6 +693,8 @@ export default function App() {
           {currentView === "alerts" && (
             <AlertCenter
               alerts={alerts}
+              statusFilter={alertStatusFilter}
+              onStatusFilterChange={setAlertStatusFilter}
               loading={alertsLoading}
               error={alertsError}
               services={services}
