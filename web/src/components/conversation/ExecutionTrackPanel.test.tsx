@@ -76,9 +76,13 @@ const events: TimelineEvent[] = [
 
 describe('ExecutionTrackPanel', () => {
   it('leads with the conclusion and keeps the status strip factual', () => {
-    render(<ExecutionTrackPanel events={events} running={false} session={session} />)
+    render(
+      <ExecutionTrackPanel events={events} running={false} session={session} onOpenConclusion={() => {}} />,
+    )
     expect(screen.getByText('关键结论')).toBeInTheDocument()
-    expect(screen.getByText(/dump 写满根分区/)).toBeInTheDocument()
+    // 结论全文只在正文出现一次，右栏只留入口与计数
+    expect(screen.queryByText(/dump 写满根分区/)).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /查看正文结论/ })).toBeInTheDocument()
     expect(screen.getByText('92%')).toBeInTheDocument()
     // 已结束会话显示归档态，而不是暗示仍在进行的「执行中」
     expect(screen.getByText('已给出结论')).toBeInTheDocument()

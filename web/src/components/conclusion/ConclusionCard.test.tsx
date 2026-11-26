@@ -17,17 +17,34 @@ const rootCause: RootCause = {
 const remediation: Remediation = {
   summary: '调整内存 limit',
   steps: [
-    { description: '将内存 limit 从 256Mi 调整到 512Mi', skill: 'k8s', tool: 'patch_deployment', risk: 'medium', rollback: '改回 256Mi' },
+    { description: '将内存 limit 从 256Mi 调整到 512Mi', skill: 'k8s', tool: 'patch_deployment_memory_limit', risk: 'medium', rollback: '改回 256Mi' },
   ],
 }
 
 describe('ConclusionCard', () => {
-  it('renders summary, confidence and remediation', () => {
+  it('renders a compact conclusion with counts instead of repeating the remediation', () => {
     render(<ConclusionCard rootCause={rootCause} remediation={remediation} onCitationClick={() => {}} />)
     expect(screen.getByText('根因分析结论')).toBeInTheDocument()
     expect(screen.getByText(/order-api 内存 limit 256Mi/)).toBeInTheDocument()
     expect(screen.getByText('置信度 87%')).toBeInTheDocument()
-    expect(screen.getByText('将内存 limit 从 256Mi 调整到 512Mi')).toBeInTheDocument()
+    expect(screen.getByText('修复方案 1 步')).toBeInTheDocument()
+    expect(screen.getByText('已排除 1 个假设')).toBeInTheDocument()
+    // 修复步骤全文留在右栏，不在正文重复
+    expect(screen.queryByText('将内存 limit 从 256Mi 调整到 512Mi')).not.toBeInTheDocument()
+  })
+
+  it('opens the remediation tab from the conclusion action', async () => {
+    const onOpenRemediation = vi.fn()
+    render(
+      <ConclusionCard
+        rootCause={rootCause}
+        remediation={remediation}
+        onCitationClick={() => {}}
+        onOpenRemediation={onOpenRemediation}
+      />,
+    )
+    await userEvent.setup().click(screen.getByRole('button', { name: /查看修复方案（1 步）/ }))
+    expect(onOpenRemediation).toHaveBeenCalled()
   })
 
   it('exposes what each cited evidence supports as a hover hint', () => {

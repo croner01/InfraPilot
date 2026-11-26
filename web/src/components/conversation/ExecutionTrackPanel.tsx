@@ -269,16 +269,16 @@ function VerdictSection({
           </span>
         )}
       </div>
-      <p className="ui-track__verdict-text">{rootCause.summary}</p>
       <div className="ui-track__verdict-meta">
         <span>证据链 {primary + supporting} 条</span>
         {ruledOut > 0 && <span>已排除 {ruledOut} 条</span>}
         {onOpenConclusion && (
           <button type="button" className="ui-track__link" onClick={onOpenConclusion}>
-            查看完整结论 →
+            查看正文结论 →
           </button>
         )}
       </div>
+      <div className="ui-track__hint">结论全文只在正文展示一次，这里保留入口与计数。</div>
     </section>
   )
 }
@@ -390,14 +390,18 @@ function TraceSection({
   const keyItems = trace.filter(isKeyCall)
   const rest = trace.filter((item) => !isKeyCall(item))
 
+  // 「关键」筛选在纯只读会话里会是空的：自动回退「全部」，不把 9 次真实调用藏在空盒子后面
+  const effectiveFilter: TraceFilter =
+    filter === 'key' && keyItems.length === 0 && trace.length > 0 ? 'all' : filter
+
   const shown =
-    filter === 'key'
+    effectiveFilter === 'key'
       ? keyItems
-      : filter === 'fail'
+      : effectiveFilter === 'fail'
         ? trace.filter((item) => item.status === 'fail')
-        : filter === 'write'
+        : effectiveFilter === 'write'
           ? trace.filter((item) => (item.risk ?? 'readonly') !== 'readonly')
-          : filter === 'evidence'
+          : effectiveFilter === 'evidence'
             ? trace.filter((item) => item.evidenceIds.length > 0)
             : trace
 
@@ -426,8 +430,8 @@ function TraceSection({
             key={chip.key}
             type="button"
             role="tab"
-            aria-selected={filter === chip.key}
-            className={`ui-tracefilter__chip${filter === chip.key ? ' ui-tracefilter__chip--active' : ''}`}
+            aria-selected={effectiveFilter === chip.key}
+            className={`ui-tracefilter__chip${effectiveFilter === chip.key ? ' ui-tracefilter__chip--active' : ''}`}
             onClick={() => setFilter(chip.key)}
             disabled={chip.count === 0 && chip.key !== 'key' && chip.key !== 'all'}
           >
@@ -480,7 +484,7 @@ function TraceSection({
         </ul>
       )}
 
-      {filter === 'key' && rest.length > 0 && (
+      {effectiveFilter === 'key' && rest.length > 0 && (
         <div className="ui-tracerest">
           <button type="button" className="ui-tracerest__toggle" onClick={() => setExpandRest((v) => !v)}>
             {expandRest ? '▾' : '▸'} 另有 {rest.length} 次只读调用（全部成功）

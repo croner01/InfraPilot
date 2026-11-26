@@ -3,11 +3,11 @@ import type { ReactNode, RefObject } from 'react'
 import type { TimelineEvent } from '../../lib/types.js'
 import { MessageUser } from './MessageUser.js'
 import {
-  EvidenceChips,
+  ProcessDigest,
   ProgressLine,
   ThinkCard,
   ToolCallCard,
-  ToolGroupCard,
+  type DigestEvidence,
   type ProcessItem,
 } from './ProcessSection.js'
 import { StreamStatusLine } from './StreamStatusLine.js'
@@ -39,8 +39,11 @@ interface ConversationProps {
   running?: boolean
   statusMessage?: string
   progress?: ConversationProgress | null
-  /** 结尾追加内容（如根因结论卡），渲染在会话流末尾 */
-  footer?: ReactNode
+  /**
+   * 结论卡：渲染在最后一条用户消息之后、过程之前。
+   * 正文只在这一次给全文，过程与右栏都降级成摘要或跳转。
+   */
+  conclusion?: ReactNode
   renderSpecial: (event: TimelineEvent) => ReactNode
   chatEndRef: RefObject<HTMLDivElement | null>
   /** 唯一滚动容器的 ref（由 useStickToBottom 提供，跟随最新内容靠它） */
@@ -50,6 +53,8 @@ interface ConversationProps {
   onScroll?: () => void
   /** 是否处于「跟随最新」状态：贴底时关闭浏览器原生滚动锚定，避免与程序滚动互拉 */
   followStuck?: boolean
+  /** 点证据 → 右栏证据页签定位 */
+  onEvidenceClick?: (evidenceId?: string) => void
 }
 
 type Entry =
@@ -75,13 +80,14 @@ export function Conversation({
   running = false,
   statusMessage,
   progress,
-  footer,
+  conclusion,
   renderSpecial,
   chatEndRef,
   scrollRef,
   contentRef,
   onScroll,
   followStuck,
+  onEvidenceClick,
 }: ConversationProps) {
   const { blocks, runningTool } = buildBlocks(events, renderSpecial)
   const statusText = runningTool ? `正在执行 ${runningTool}…` : (statusMessage ?? 'Agent 正在思考…')
@@ -91,6 +97,8 @@ export function Conversation({
     thinkOverrides[item.key] ?? Boolean(item.thinkLive || item.thinkKind === 'answer')
   const toggleThink = (item: ProcessItem) =>
     setThinkOverrides((prev) => ({ ...prev, [item.key]: !isThinkOpen(item) }))
+  const hasConclusion = Boolean(conclusion)
+  const lastBlockKey = blocks.length > 0 ? blocks[blocks.length - 1].key : null
 
   return (
     <div
@@ -100,12 +108,14 @@ export function Conversation({
       data-follow={followStuck === undefined ? undefined : followStuck ? 'stick' : 'free'}
     >
       <div className="ui-conversation__inner" ref={contentRef}>
-        {blocks.map((block) => (
-          <Fragment key={block.key}>
-            {block.userMessage !== undefined && (
-              <MessageUser content={block.userMessage} time={block.userTs ? formatClock(block.userTs) : undefined} />
-            )}
-            {block.entries.length > 0 && (
+        {blocks.map((block) => {
+          const showConclusion = hasConclusion && block.key === lastBlockKey
+          if (block.entries.length === 0 && !showConclusion) return null
+          return (
+            <Fragment key={block.key}>
+              {block.userMessage !== undefined && (
+                <MessageUser content={block.userMessage} time={block.userTs ? formatClock(block.userTs) : undefined} />
+              )}
               <div className="ui-agent-block">
                 <div className="ui-agent-block__head">
                   <span className="ui-agent-avatar">IP</span>
@@ -114,16 +124,17 @@ export function Conversation({
                     <div className="ui-agent-block__time">{blockTimeLabel(block, events)}</div>
                   </div>
                 </div>
+                {showConclusion && <div className="ui-agent-block__conclusion">{conclusion}</div>}
                 {running && progress && (
                   <ProgressLine label={`第 ${progress.step} 步 · ${progress.label}`} percent={progress.percent} />
                 )}
-                {renderEntries(block.entries, isThinkOpen, toggleThink)}
+                {renderEntries(block.entries, isThinkOpen, toggleThink, hasConclusion, onEvidenceClick)}
               </div>
-            )}
-          </Fragment>
-        ))}
+            </Fragment>
+          )
+        })}
+        {hasConclusion && !lastBlockKey && <div className="ui-agent-block__conclusion">{conclusion}</div>}
         {(loading || running) && <StreamStatusLine text={statusText} />}
-        {footer}
         <div ref={chatEndRef} />
       </div>
     </div>
@@ -251,51 +262,63 @@ function buildBlocks(
   return { blocks, runningTool }
 }
 
-/** 顺序渲染块内条目：工具卡自动合并连续只读调用，证据合并为 chips 行 */
+/** 常规只读调用：完成且无风险升级，才允许收进过程摘要 */
+function isRoutineCall(item: ProcessItem): boolean {
+  return item.icon === 'tool' && item.status === 'ok' && (item.riskLevel ?? 'readonly') === 'readonly'
+}
+
+/**
+ * 渲染块内条目。
+ * 常规只读调用与证据先汇总成一条「过程摘要」，默认收起；失败 / 变更类调用单独渲染并默认展开。
+ * 有根因结论卡时，最终的 assistant_message（同一份结论全文）不再重复展示。
+ */
 function renderEntries(
   entries: Entry[],
   isThinkOpen: (item: ProcessItem) => boolean,
   onToggleThink: (item: ProcessItem) => void,
+  hasConclusion: boolean,
+  onEvidenceClick?: (evidenceId?: string) => void,
 ): ReactNode[] {
-  const out: ReactNode[] = []
-  let run: ProcessItem[] = []
-  const flushRun = () => {
-    if (run.length >= 2) {
-      out.push(
-        <ToolGroupCard
-          key={`group-${run[0].key}`}
-          group={{ key: `group-${run[0].key}`, isGroup: true, label: '批量采集', items: run }}
-        />,
-      )
-    } else if (run.length === 1) {
-      out.push(<ToolCallCard key={run[0].key} item={run[0]} />)
+  const routine: ProcessItem[] = []
+  const evidence: DigestEvidence[] = []
+  const rest: Entry[] = []
+
+  for (const entry of entries) {
+    if (entry.kind === 'evidence') {
+      evidence.push({ id: entry.key, label: entry.label })
+      continue
     }
-    run = []
+    if (entry.kind === 'process') {
+      const item = entry.item
+      if (item.icon === 'think' && item.thinkKind === 'answer' && hasConclusion) continue
+      if (isRoutineCall(item)) {
+        routine.push(item)
+        continue
+      }
+    }
+    rest.push(entry)
   }
 
-  let i = 0
-  while (i < entries.length) {
-    const entry = entries[i]
+  const out: ReactNode[] = []
+  if (routine.length > 0 || evidence.length > 0) {
+    out.push(
+      <ProcessDigest
+        key="process-digest"
+        items={routine}
+        evidence={evidence}
+        onEvidenceClick={onEvidenceClick}
+      />,
+    )
+  }
+
+  for (const entry of rest) {
     if (entry.kind === 'special') {
-      flushRun()
       out.push(entry.node)
-      i += 1
       continue
     }
-    if (entry.kind === 'evidence') {
-      flushRun()
-      const labels: { id: string; label: string }[] = []
-      while (i < entries.length && entries[i].kind === 'evidence') {
-        const evidence = entries[i] as Extract<Entry, { kind: 'evidence' }>
-        labels.push({ id: evidence.key, label: evidence.label })
-        i += 1
-      }
-      out.push(<EvidenceChips key={`evidence-${labels[0].id}`} items={labels} />)
-      continue
-    }
+    if (entry.kind === 'evidence') continue
     const item = entry.item
     if (item.icon === 'think') {
-      flushRun()
       out.push(
         <ThinkCard
           key={item.key}
@@ -306,23 +329,14 @@ function renderEntries(
           onToggle={() => onToggleThink(item)}
         />,
       )
-      i += 1
       continue
     }
-    if (item.icon === 'tool' && item.status === 'ok') {
-      run.push(item)
-      i += 1
-      continue
-    }
-    flushRun()
     if (item.icon === 'tool') {
       out.push(<ToolCallCard key={item.key} item={item} />)
     } else {
       out.push(<ProcessRow key={item.key} item={item} />)
     }
-    i += 1
   }
-  flushRun()
   return out
 }
 

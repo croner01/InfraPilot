@@ -16,15 +16,15 @@ const ev = (id: string, type: string, payload: Record<string, unknown>): Timelin
 const events: TimelineEvent[] = [
   ev('e1', 'user_message', { message: '查一下 order-api' }),
   ev('e2', 'plan_update', { plan: ['查 Pod 状态', '查日志'] }),
-  ev('e3', 'tool_call_start', { skill: 'k8s', tool: 'describe_pod' }),
-  ev('e4', 'tool_call_result', { skill: 'k8s', tool: 'describe_pod', result: { success: true } }),
+  ev('e3', 'tool_call_start', { skill: 'k8s', tool: 'describe_pod', toolCallId: 'c1' }),
+  ev('e4', 'tool_call_result', { skill: 'k8s', tool: 'describe_pod', toolCallId: 'c1', result: { success: true } }),
   ev('e5', 'evidence_added', { summary: 'Pod 事件：OOMKilled' }),
   ev('e6', 'assistant_message', { content: '### 初步判断\n\n内存 limit 过低' }),
   ev('e7', 'approval_request', { approvalId: 'a1' }),
 ]
 
 describe('Conversation', () => {
-  it('renders messages, cortex flow and special events in order', async () => {
+  it('renders messages, one process digest and special events in order', async () => {
     const ref = createRef<HTMLDivElement | null>()
     render(
       <Conversation
@@ -36,9 +36,10 @@ describe('Conversation', () => {
     )
     expect(screen.getByText('查一下 order-api')).toBeInTheDocument()
     expect(screen.getByText('InfraPilot Agent')).toBeInTheDocument()
-    // 工具卡默认平铺展示
-    expect(screen.getAllByText(/k8s\.describe_pod/).length).toBeGreaterThanOrEqual(2)
-    // 证据 chips
+    // 只读调用与证据收进一条摘要，函数签名不再平铺
+    expect(screen.getByRole('button', { name: /已完成 1 次调用/ })).toBeInTheDocument()
+    expect(screen.queryByText(/k8s\.describe_pod/)).not.toBeInTheDocument()
+    // 证据仍在摘要卡内可见
     expect(screen.getByText('Pod 事件：OOMKilled')).toBeInTheDocument()
     // 审批卡经 renderSpecial 渲染
     expect(screen.getByTestId('special-approval_request')).toBeInTheDocument()
@@ -46,6 +47,37 @@ describe('Conversation', () => {
     expect(screen.queryByText('初步判断')).not.toBeInTheDocument()
     await userEvent.setup().click(screen.getByRole('button', { name: /思考过程/ }))
     expect(screen.getByRole('heading', { level: 3 })).toHaveTextContent('初步判断')
+  })
+
+  it('expands the digest to reach every individual tool call', async () => {
+    const user = userEvent.setup()
+    render(
+      <Conversation
+        events={events}
+        loading={false}
+        renderSpecial={() => null}
+        chatEndRef={createRef<HTMLDivElement | null>()}
+      />,
+    )
+    await user.click(screen.getByRole('button', { name: /已完成 1 次调用/ }))
+    expect(screen.getByText(/k8s\.describe_pod/)).toBeInTheDocument()
+  })
+
+  it('passes the evidence id when an evidence chip is clicked', async () => {
+    let clicked: string | undefined
+    render(
+      <Conversation
+        events={events}
+        loading={false}
+        onEvidenceClick={(id) => {
+          clicked = id
+        }}
+        renderSpecial={() => null}
+        chatEndRef={createRef<HTMLDivElement | null>()}
+      />,
+    )
+    await userEvent.setup().click(screen.getByText('Pod 事件：OOMKilled'))
+    expect(clicked).toBe('e5')
   })
 
   it('renders the confidence self-check as a concise status step', () => {
@@ -84,9 +116,32 @@ describe('Conversation', () => {
     )
     // 过程推理折叠
     expect(screen.queryByText('第一步推理')).not.toBeInTheDocument()
-    // 结论常驻展开
+    // 无结论卡时，最终答复仍是唯一结论来源
     expect(screen.getByText('内存不足')).toBeInTheDocument()
     expect(screen.getByText('分析结论')).toBeInTheDocument()
+  })
+
+  it('puts the conclusion after the user message and before the process digest', () => {
+    render(
+      <Conversation
+        events={[
+          ev('u1', 'user_message', { message: '查一下 order-api' }),
+          ev('t1', 'tool_call_start', { skill: 'k8s', tool: 'list_pods', toolCallId: 'c1', risk: { level: 'readonly' } }),
+          ev('t2', 'tool_call_result', { skill: 'k8s', tool: 'list_pods', toolCallId: 'c1', result: { success: true } }),
+          ev('m2', 'assistant_message', { content: '【根因分析结论】\n\n内存不足' }),
+        ]}
+        loading={false}
+        conclusion={<div data-testid="conclusion">根因结论</div>}
+        renderSpecial={() => null}
+        chatEndRef={createRef<HTMLDivElement | null>()}
+      />,
+    )
+    const conclusion = screen.getByTestId('conclusion')
+    const digest = screen.getByRole('button', { name: /已完成 1 次调用/ })
+    expect(conclusion.compareDocumentPosition(digest) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    // 同一份结论不再通过最终答复卡重复出现
+    expect(screen.queryByText('分析结论')).not.toBeInTheDocument()
+    expect(screen.getByTestId('conclusion')).toBeInTheDocument()
   })
 
   it('keeps a reasoning card open after the user expands it', async () => {
@@ -149,7 +204,7 @@ describe('Conversation', () => {
     expect(screen.getByText('IP')).toBeInTheDocument()
   })
 
-  it('renders flat tool cards while running', () => {
+  it('renders running tool cards while the call is still in flight', () => {
     render(
       <Conversation
         events={[
@@ -166,22 +221,25 @@ describe('Conversation', () => {
     expect(screen.getAllByText(/正在执行 k8s\.describe_pod\(\)/).length).toBeGreaterThan(0)
   })
 
-  it('merges start/result by toolCallId and groups consecutive readonly calls', () => {
+  it('merges start/result by toolCallId into one routine digest', async () => {
+    const user = userEvent.setup()
     render(
       <Conversation
         events={[
           ev('t1', 'tool_call_start', { skill: 'k8s', tool: 'get_pod_status', toolCallId: 'c1', risk: { level: 'readonly' } }),
           ev('t2', 'tool_call_result', { skill: 'k8s', tool: 'get_pod_status', toolCallId: 'c1', result: { success: true, durationMs: 240 } }),
-          ev('t3', 'tool_call_start', { skill: 'elk', tool: 'search_logs', toolCallId: 'c2', risk: { level: 'readonly' } }),
-          ev('t4', 'tool_call_result', { skill: 'elk', tool: 'search_logs', toolCallId: 'c2', result: { success: true, durationMs: 512 } }),
+          ev('t3', 'tool_call_start', { skill: 'elk', tool: 'search', toolCallId: 'c2', risk: { level: 'readonly' } }),
+          ev('t4', 'tool_call_result', { skill: 'elk', tool: 'search', toolCallId: 'c2', result: { success: true, durationMs: 512 } }),
         ]}
         loading={false}
         renderSpecial={() => null}
         chatEndRef={createRef<HTMLDivElement | null>()}
       />,
     )
-    // 2 次连续只读调用合并为「批量采集」组
-    expect(screen.getByText(/批量采集/)).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /已完成 2 次调用/ })).toBeInTheDocument()
     expect(screen.queryByText('k8s.get_pod_status()')).not.toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: /已完成 2 次调用/ }))
+    expect(screen.getByText(/k8s\.get_pod_status/)).toBeInTheDocument()
+    expect(screen.getByText(/elk\.search/)).toBeInTheDocument()
   })
 })

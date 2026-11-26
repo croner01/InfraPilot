@@ -1,7 +1,7 @@
-import { describe, it, expect } from 'vitest'
+import { describe, it, expect, vi } from 'vitest'
 import { render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { EvidenceChips, ThinkCard, ToolCallCard, ToolGroupCard } from './ProcessSection.js'
+import { EvidenceChips, ProcessDigest, ThinkCard, ToolCallCard, ToolGroupCard } from './ProcessSection.js'
 
 describe('ThinkCard', () => {
   it('collapses finished reasoning by default and expands on click', async () => {
@@ -38,8 +38,9 @@ describe('ToolCallCard', () => {
     resultSummary: '重启 6',
   }
 
-  it('renders inline args, risk badge and duration', () => {
+  it('leads with a human intent and keeps the signature as secondary text', () => {
     render(<ToolCallCard item={item} />)
+    expect(screen.getByText('查看 Pod 状态')).toBeInTheDocument()
     expect(screen.getByText(/k8s\.get_pod_status/)).toBeInTheDocument()
     expect(screen.getByText(/name="order-api"/)).toBeInTheDocument()
     expect(screen.getByText('readonly')).toBeInTheDocument()
@@ -53,7 +54,7 @@ describe('ToolCallCard', () => {
     expect(screen.queryByText('入参')).not.toBeInTheDocument()
     expect(screen.queryByText(/restarts/)).not.toBeInTheDocument()
     // 点开后才能看到入参与原始返回
-    await userEvent.setup().click(screen.getByRole('button', { name: /k8s\.get_pod_status/ }))
+    await userEvent.setup().click(screen.getByRole('button', { name: /查看 Pod 状态/ }))
     expect(screen.getByText('入参')).toBeInTheDocument()
     expect(screen.getByText('原始返回')).toBeInTheDocument()
     expect(screen.getByText(/restarts/)).toBeInTheDocument()
@@ -64,10 +65,15 @@ describe('ToolCallCard', () => {
     expect(screen.getByText('原始返回 · 执行失败')).toBeInTheDocument()
     expect(screen.getByText('节点 NotReady')).toBeInTheDocument()
   })
+
+  it('falls back to the raw signature for unknown tools', () => {
+    render(<ToolCallCard item={{ ...item, title: 'k8s.some_new_tool()' }} />)
+    expect(screen.getByText(/k8s\.some_new_tool/)).toBeInTheDocument()
+  })
 })
 
 describe('ToolGroupCard', () => {
-  it('summarizes consecutive readonly calls and collapses on click', async () => {
+  it('summarizes consecutive readonly calls and starts collapsed', async () => {
     render(
       <ToolGroupCard
         group={{
@@ -75,21 +81,51 @@ describe('ToolGroupCard', () => {
           isGroup: true,
           label: '批量采集',
           items: [
-            { key: 'a', icon: 'tool', status: 'ok', title: 'elk.search_logs()', durationMs: 512 },
-            { key: 'b', icon: 'tool', status: 'ok', title: 'prom.range_query()', durationMs: 178 },
+            { key: 'a', icon: 'tool', status: 'ok', title: 'elk.search()', durationMs: 512 },
+            { key: 'b', icon: 'tool', status: 'ok', title: 'prom.prom_range_query()', durationMs: 178 },
           ],
         }}
       />,
     )
     expect(screen.getByText(/连续/)).toBeInTheDocument()
     expect(screen.getByText(/次只读调用已合并/)).toBeInTheDocument()
-    expect(screen.getAllByText(/elk\.search_logs/).length).toBeGreaterThan(0)
+    expect(screen.getByText(/检索日志 · 查询指标趋势/)).toBeInTheDocument()
     const head = screen.getByRole('button', { name: /批量采集/ })
-    expect(head.getAttribute('aria-expanded')).toBe('true')
-    await userEvent.setup().click(head)
     expect(head.getAttribute('aria-expanded')).toBe('false')
-    // 收起后仅剩组头摘要里的技能名
-    expect(screen.queryAllByText(/elk\.search_logs/).length).toBe(1)
+    expect(screen.queryByText(/elk\.search/)).not.toBeInTheDocument()
+    await userEvent.setup().click(head)
+    expect(head.getAttribute('aria-expanded')).toBe('true')
+    expect(screen.getByText(/elk\.search/)).toBeInTheDocument()
+    expect(screen.getByText(/prom\.prom_range_query/)).toBeInTheDocument()
+  })
+})
+
+describe('ProcessDigest', () => {
+  const items = [
+    { key: 'a', icon: 'tool' as const, status: 'ok' as const, title: 'k8s.list_pods()', durationMs: 240 },
+    { key: 'b', icon: 'tool' as const, status: 'ok' as const, title: 'elk.search()', durationMs: 512 },
+  ]
+  const evidence = [{ id: 'ev1', label: 'OOMKilled · exit 137' }]
+
+  it('summarizes calls and evidence in one collapsed row', () => {
+    render(<ProcessDigest items={items} evidence={evidence} />)
+    const head = screen.getByRole('button', { name: /已完成 2 次调用/ })
+    expect(head.getAttribute('aria-expanded')).toBe('false')
+    expect(head.textContent).toContain('1 条证据')
+    expect(screen.getByText('OOMKilled · exit 137')).toBeInTheDocument()
+    // 逐条调用默认不占正文
+    expect(screen.queryByText(/k8s\.list_pods/)).not.toBeInTheDocument()
+  })
+
+  it('expands to every call and reports the clicked evidence id', async () => {
+    const onEvidenceClick = vi.fn()
+    const user = userEvent.setup()
+    render(<ProcessDigest items={items} evidence={evidence} onEvidenceClick={onEvidenceClick} />)
+    await user.click(screen.getByText('OOMKilled · exit 137'))
+    expect(onEvidenceClick).toHaveBeenCalledWith('ev1')
+    await user.click(screen.getByRole('button', { name: /已完成 2 次调用/ }))
+    expect(screen.getByText(/k8s\.list_pods/)).toBeInTheDocument()
+    expect(screen.getByText(/elk\.search/)).toBeInTheDocument()
   })
 })
 

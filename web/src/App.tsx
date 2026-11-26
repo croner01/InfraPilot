@@ -630,6 +630,28 @@ export default function App() {
     setRightTab("evidence");
   };
 
+  // 过程摘要里的证据入口：没带 id 时定位到第一条，保证点了就有反馈
+  const handleOpenEvidence = (evidenceId?: string) => {
+    const target = evidenceId ?? currentSession?.evidence[0]?.id;
+    if (target) setHighlightEvidenceId(target);
+    setRightTab("evidence");
+  };
+
+  // 结论已前置到正文开头，右栏的「查看结论」要回到那张卡，而不是滚到最底部
+  const handleOpenConclusion = () => {
+    const card = document.querySelector(".conclusion-card");
+    if (card) {
+      card.scrollIntoView({ behavior: "smooth", block: "start" });
+      return;
+    }
+    scrollToLatest();
+  };
+
+  const handleOpenRemediation = () => {
+    setRightPanelOpen(true);
+    setRightTab("remediation");
+  };
+
   // 认证门禁（前端演示版）：未登录先展示登录页
   if (!currentUser) {
     return (
@@ -727,16 +749,18 @@ export default function App() {
                     running={running}
                     statusMessage={statusMessage}
                     progress={sessionProgress}
-                    footer={
+                    conclusion={
                       currentSession.rootCause ? (
                         <ConclusionCard
                           rootCause={currentSession.rootCause}
                           remediation={currentSession.remediation}
                           sessionStatus={currentSession.status}
                           onCitationClick={handleCitationClick}
+                          onOpenRemediation={handleOpenRemediation}
                         />
                       ) : null
                     }
+                    onEvidenceClick={handleOpenEvidence}
                     renderSpecial={(event) => (
                       <EventCard
                         event={event}
@@ -757,7 +781,11 @@ export default function App() {
                     <div className="composer__row">
                       <input
                         className="composer__input"
-                        placeholder="任务执行中，输入内容可实时引导智能体（回车追加，如：先看下 15 点前的变更记录）…"
+                        placeholder={
+                          running
+                            ? "任务执行中，输入内容可实时引导智能体（回车追加）…"
+                            : "继续追问，或让我整理变更单…"
+                        }
                         value={input}
                         onChange={(e) => setInput(e.target.value)}
                         onKeyDown={(e) => {
@@ -929,7 +957,7 @@ export default function App() {
                 running={running}
                 session={currentSession}
                 progress={sessionProgress}
-                onOpenConclusion={scrollToLatest}
+                onOpenConclusion={handleOpenConclusion}
                 onAbort={handleStop}
                 aborting={stopping}
                 onCitationClick={handleCitationClick}

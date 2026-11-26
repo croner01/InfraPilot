@@ -1,7 +1,9 @@
 import { useEffect, useState } from 'react'
 import { Markdown } from '../ui/Markdown.js'
+import { intentForTitle, toolNameFromTitle } from '../../lib/tool-intent.js'
 import type { ThinkKind } from './thinking.js'
 import './process-section.css'
+import './process-digest.css'
 
 export type ProcessItem = {
   key: string
@@ -37,6 +39,8 @@ export type ProcessGroup = {
 }
 
 export type ProcessEntry = ProcessItem | ProcessGroup
+
+export type DigestEvidence = { id: string; label: string }
 
 export function isProcessGroup(entry: ProcessEntry): entry is ProcessGroup {
   return (entry as ProcessGroup).isGroup === true
@@ -120,14 +124,15 @@ export function ThinkCard({
   )
 }
 
-/** Cortex 风格工具卡：技能名 + 内联参数 + 风险徽章 + 耗时，入参与结果默认展开（对齐原型） */
+/** Cortex 风格工具卡：意图文案 + 次级函数签名 + 风险徽章 + 耗时，入参与结果默认展开 */
 export function ToolCallCard({ item }: { item: ProcessItem }) {
-  // 默认收起：一次只读调用只留一行「名字 + 耗时 + 摘要」，失败才自动展开
+  // 默认收起：一次只读调用只留一行「意图 + 耗时 + 摘要」，失败才自动展开
   const [expanded, setExpanded] = useState(item.status === 'fail')
   const argsText = item.args && Object.keys(item.args).length > 0 ? JSON.stringify(item.args, null, 2) : null
   const hasBody = Boolean(argsText || item.resultText)
   const argsInline = summarizeArgs(item.args)
   const name = item.title.replace(/\(\)$/, '')
+  const intent = intentForTitle(item.title)
 
   return (
     <div className={`ui-toolcard ui-toolcard--${item.status ?? 'running'}`}>
@@ -148,10 +153,16 @@ export function ToolCallCard({ item }: { item: ProcessItem }) {
           <StatusIcon status={item.status} />
         </span>
         <span className="ui-toolcard__kind">{item.icon === 'evidence' ? '证据' : '技能调用'}</span>
-        <span className="ui-toolcard__name">
-          {name}
-          {argsInline && <span className="args">({argsInline})</span>}
+        <span className={intent ? 'ui-toolcard__intent' : 'ui-toolcard__name'}>
+          {intent ?? name}
+          {!intent && argsInline && <span className="args">({argsInline})</span>}
         </span>
+        {intent && (
+          <span className="ui-toolcard__signature">
+            {name}
+            {argsInline && `(${argsInline})`}
+          </span>
+        )}
         <span className="ui-toolcard__meta">
           {item.riskLevel && <span className={`ui-toolcard__badge ui-toolcard__badge--${item.riskLevel}`}>{item.riskLevel}</span>}
           {item.durationMs != null && <span>{item.durationMs}ms</span>}
@@ -190,10 +201,11 @@ export function ToolCallCard({ item }: { item: ProcessItem }) {
 
 /** 批量采集组卡：连续只读调用合并，展开后组内每张卡可独立查看 */
 export function ToolGroupCard({ group }: { group: ProcessGroup }) {
-  const [open, setOpen] = useState(true)
+  // 组卡也不能默认平铺：默认收起，展开才看组内逐条调用
+  const [open, setOpen] = useState(false)
   const totalMs = group.items.reduce((sum, item) => sum + (item.durationMs ?? 0), 0)
   const allOk = group.items.every((item) => item.status === 'ok')
-  const names = [...new Set(group.items.map((item) => item.title.replace(/\(\)$/, '')))]
+  const intents = [...new Set(group.items.map((item) => intentForTitle(item.title) ?? toolNameFromTitle(item.title)))]
 
   return (
     <div className={`ui-toolgroup${open ? ' ui-toolgroup--open' : ''}`}>
@@ -208,7 +220,7 @@ export function ToolGroupCard({ group }: { group: ProcessGroup }) {
         </span>
         <span className="ui-toolcard__kind">批量采集</span>
         <span className="ui-toolgroup__title">
-          连续 <b>{group.items.length}</b> 次只读调用已合并 · {names.join(' · ')}
+          连续 <b>{group.items.length}</b> 次只读调用已合并 · {intents.join(' · ')}
           {totalMs > 0 && ` · 共 ${totalMs}ms`}
         </span>
         <span className="ui-toolcard__meta">
@@ -219,6 +231,85 @@ export function ToolGroupCard({ group }: { group: ProcessGroup }) {
       {open && (
         <div className="ui-toolgroup__body">
           {group.items.map((item) => (
+            <ToolCallCard key={item.key} item={item} />
+          ))}
+        </div>
+      )}
+    </div>
+  )
+}
+
+/**
+ * 过程摘要：一轮诊断里的常规只读调用与证据收成一条，展开才看逐条调用。
+ * 失败 / 变更类调用不进来（由 Conversation 单独渲染并默认展开），避免把风险藏起来。
+ */
+export function ProcessDigest({
+  items,
+  evidence = [],
+  onEvidenceClick,
+}: {
+  items: ProcessItem[]
+  evidence?: DigestEvidence[]
+  onEvidenceClick?: (evidenceId?: string) => void
+}) {
+  const [open, setOpen] = useState(false)
+  const totalMs = items.reduce((sum, item) => sum + (item.durationMs ?? 0), 0)
+  const allOk = items.every((item) => item.status === 'ok')
+  const intents = [...new Set(items.map((item) => intentForTitle(item.title) ?? toolNameFromTitle(item.title)))]
+
+  if (items.length === 0 && evidence.length === 0) return null
+
+  return (
+    <div className={`ui-process-digest${open ? ' ui-process-digest--open' : ''}`}>
+      <button
+        type="button"
+        className="ui-process-digest__head"
+        aria-expanded={open}
+        onClick={() => setOpen((value) => !value)}
+      >
+        <span className={`ui-toolcard__status ui-toolcard__status--${allOk ? 'ok' : 'running'}`}>
+          <StatusIcon status={allOk ? 'ok' : 'running'} />
+        </span>
+        <span className="ui-toolcard__kind">过程</span>
+        <span className="ui-process-digest__title">
+          已完成 <b>{items.length}</b> 次调用
+          {evidence.length > 0 && (
+            <>
+              <span className="ui-process-digest__sep">·</span>
+              <b>{evidence.length}</b> 条证据
+            </>
+          )}
+          {totalMs > 0 && (
+            <>
+              <span className="ui-process-digest__sep">·</span>
+              {fmtDuration(totalMs)}
+            </>
+          )}
+        </span>
+        <span className="ui-process-digest__intents">{intents.slice(0, 3).join(' · ')}</span>
+        <span className="ui-toolcard__caret">{open ? '▾' : '▸'}</span>
+      </button>
+
+      {evidence.length > 0 && (
+        <div className="ui-process-digest__evidence">
+          {evidence.map((item) => (
+            <button
+              key={item.id}
+              type="button"
+              className="ui-evidence-chip ui-evidence-chip--link"
+              title={`查看证据：${item.label}`}
+              onClick={() => onEvidenceClick?.(item.id)}
+            >
+              <span className="ui-evidence-chip__dot" aria-hidden />
+              {item.label}
+            </button>
+          ))}
+        </div>
+      )}
+
+      {open && items.length > 0 && (
+        <div className="ui-process-digest__body">
+          {items.map((item) => (
             <ToolCallCard key={item.key} item={item} />
           ))}
         </div>
@@ -243,7 +334,7 @@ export function ProgressLine({ label, percent }: { label: string; percent: numbe
 }
 
 /** 证据 chips 行 */
-export function EvidenceChips({ items }: { items: { id: string; label: string }[] }) {
+export function EvidenceChips({ items }: { items: DigestEvidence[] }) {
   if (items.length === 0) return null
   return (
     <div className="ui-evidence-row">
@@ -275,6 +366,16 @@ function StatusIcon({ status }: { status?: ProcessItem['status'] }) {
     )
   }
   return <span className="ui-toolcard__spinner" />
+}
+
+function fmtDuration(ms: number): string {
+  const value = Math.max(0, ms)
+  if (value < 1000) return `${Math.round(value)}ms`
+  const total = Math.round(value / 1000)
+  if (total < 60) return `${total}s`
+  const minutes = Math.floor(total / 60)
+  const seconds = total % 60
+  return `${minutes}m${String(seconds).padStart(2, '0')}s`
 }
 
 function summarizeArgs(args?: Record<string, unknown>): string | null {
