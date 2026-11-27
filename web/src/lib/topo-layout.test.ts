@@ -58,3 +58,34 @@ describe("topo layout", () => {
     }
   });
 });
+
+describe("层内重心排序", () => {
+  const nodes = [
+    node("ns/a0", "service"),
+    node("ns/a1", "service"),
+    node("ns/b0", "data"),
+    node("ns/b1", "data"),
+  ];
+  const edges = [
+    { from: "ns/a0", to: "ns/b1", status: "ok" as const },
+    { from: "ns/a1", to: "ns/b0", status: "ok" as const },
+  ];
+
+  it("按邻居重心重排，让直连的节点对齐、减少交叉", () => {
+    const { pos } = layout(nodes, edges);
+    // a0 连 b1、a1 连 b0 → 排序后应变成 a0 在上、b1 在上（或整体翻转），即顺序一致
+    const sameOrder =
+      (pos["ns/a0"].y < pos["ns/a1"].y && pos["ns/b1"].y < pos["ns/b0"].y) ||
+      (pos["ns/a0"].y > pos["ns/a1"].y && pos["ns/b1"].y > pos["ns/b0"].y);
+    expect(sameOrder).toBe(true);
+  });
+
+  it("无连边时退化为按命名空间+名称排序，结果稳定", () => {
+    const unsorted = [node("b/z", "service"), node("a/y", "service"), node("a/x", "service")];
+    const first = layout(unsorted, []);
+    const second = layout(unsorted, []);
+    expect(first.pos).toEqual(second.pos);
+    expect(first.pos["a/x"].y).toBeLessThan(first.pos["a/y"].y);
+    expect(first.pos["a/y"].y).toBeLessThan(first.pos["b/z"].y);
+  });
+});

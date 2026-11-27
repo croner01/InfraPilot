@@ -21,7 +21,7 @@
 .topo-toolbar {
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: 10px;
   margin: 14px 0 8px;
   flex-wrap: wrap;
 }
@@ -52,8 +52,61 @@
 /* 只在真的存在异常时才标红，避免 0 也用告警色喊狼来了 */
 .topo-metric--danger b { color: #dc2626; }
 
+/* ---------- 搜索 ---------- */
+.topo-search {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 28px;
+  padding: 0 8px;
+  border: 1px solid var(--border-color, #e4e7ec);
+  border-radius: var(--radius-sm, 6px);
+  background: var(--bg-card, #fff);
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+.topo-search:focus-within {
+  border-color: #2563eb;
+  box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.12);
+}
+.topo-search__icon {
+  color: var(--text-tertiary, #8a93a6);
+  font-size: 13px;
+  line-height: 1;
+}
+.topo-search__input {
+  width: 180px;
+  border: none;
+  outline: none;
+  background: transparent;
+  font-family: inherit;
+  font-size: 12.5px;
+  color: var(--text-primary, #0f172a);
+}
+.topo-search__input::-webkit-search-cancel-button { display: none; }
+.topo-search__count {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  font-size: 11px;
+  color: var(--text-tertiary, #8a93a6);
+  white-space: nowrap;
+}
+.topo-search__step {
+  border: none;
+  background: transparent;
+  color: var(--text-secondary, #64748b);
+  cursor: pointer;
+  font-size: 12px;
+  line-height: 1;
+  padding: 2px 3px;
+  border-radius: 3px;
+}
+.topo-search__step:hover { background: var(--hover-bg, #f2f4f7); color: #2563eb; }
+
 .topo-toolbar__ns {
   display: flex;
+  align-items: center;
   gap: 6px;
   flex-wrap: wrap;
   margin-bottom: 12px;
@@ -61,15 +114,57 @@
 
 .topo-toolbar__spacer { flex: 1; }
 
-.topo-zoom {
+/* ---------- 状态筛选 ---------- */
+.topo-status-filter {
   display: inline-flex;
   border: 1px solid var(--border-color, #e4e7ec);
   border-radius: var(--radius-sm, 6px);
   overflow: hidden;
+  background: var(--bg-card, #fff);
+}
+.topo-status-filter__btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 9px;
+  border: none;
+  background: transparent;
+  font-family: inherit;
+  font-size: 12px;
+  color: var(--text-secondary, #64748b);
+  cursor: pointer;
+  transition: background 0.15s ease, color 0.15s ease;
+}
+.topo-status-filter__btn + .topo-status-filter__btn {
+  border-left: 1px solid var(--border-color, #e4e7ec);
+}
+.topo-status-filter__btn:hover { background: var(--hover-bg, #f2f4f7); }
+.topo-status-filter__btn.is-active {
+  background: #e8effc;
+  color: #2563eb;
+  font-weight: 600;
+}
+.topo-status-filter__btn em {
+  font-style: normal;
+  font-size: 10.5px;
+  color: var(--text-tertiary, #8a93a6);
+  font-variant-numeric: tabular-nums;
+}
+.topo-status-filter__btn.is-active em { color: #2563eb; }
+
+/* ---------- 缩放 / 导出 ---------- */
+.topo-zoom {
+  display: inline-flex;
+  height: 28px;
+  border: 1px solid var(--border-color, #e4e7ec);
+  border-radius: var(--radius-sm, 6px);
+  overflow: hidden;
+  background: var(--bg-card, #fff);
 }
 
 .topo-zoom__btn {
-  padding: 4px 10px;
+  min-width: 28px;
+  padding: 0 8px;
   border: none;
   background: transparent;
   color: var(--text-secondary, #64748b);
@@ -87,12 +182,61 @@
   background: var(--hover-bg, #f2f4f7);
 }
 
+/* 中间那格是"当前百分比"，点一下回到 100% */
+.topo-zoom__btn--pct {
+  min-width: 52px;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-primary, #0f172a);
+  font-weight: 600;
+}
+
 .topo-zoom__btn--active {
   background: #e8effc;
   color: #2563eb;
   font-weight: 600;
 }
 
+.topo-export { position: relative; }
+.topo-export__menu {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  z-index: 20;
+  min-width: 168px;
+  padding: 4px;
+  background: var(--bg-card, #fff);
+  border: 1px solid var(--border-color, #e4e7ec);
+  border-radius: 8px;
+  box-shadow: 0 8px 24px rgba(15, 23, 42, 0.12);
+  display: flex;
+  flex-direction: column;
+}
+.topo-export__menu button {
+  text-align: left;
+  padding: 7px 10px;
+  border: none;
+  background: transparent;
+  border-radius: 5px;
+  font-family: inherit;
+  font-size: 12.5px;
+  color: var(--text-secondary, #4b5565);
+  cursor: pointer;
+}
+.topo-export__menu button:hover { background: var(--hover-bg, #f2f4f7); color: #2563eb; }
+
+/* ---------- 提示条 ---------- */
+.topo-note {
+  margin: -2px 0 10px;
+  padding: 7px 12px;
+  font-size: 12px;
+  line-height: 1.6;
+  color: #92400e;
+  background: rgba(217, 119, 6, 0.08);
+  border: 1px solid rgba(217, 119, 6, 0.22);
+  border-radius: 6px;
+}
+
+/* ---------- 工作区 ---------- */
 .topo-workbench {
   display: flex;
   gap: 14px;
@@ -102,17 +246,39 @@
 .topo-canvas-card {
   flex: 1;
   min-width: 0;
-  position: relative;
+  display: flex;
+  flex-direction: column;
   background: var(--bg-card, #fff);
   border: 1px solid var(--border-color, #e4e7ec);
   border-radius: var(--radius-lg, 10px);
-  padding: 10px 10px 6px;
-  /* 1× 时内容正好铺满、无滚动条；放大后由这里承接平移 */
-  overflow: auto;
-  overscroll-behavior: contain;
+  overflow: hidden;
+  height: clamp(380px, calc(100vh - 300px), 920px);
 }
 
-.topo-svg { display: block; width: 100%; height: auto; }
+/* 视口：定高、裁切，缩放/平移由内部 stage 的 transform 负责（不再靠原生滚动条） */
+.topo-viewport {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+  cursor: grab;
+  background-image: radial-gradient(circle, rgba(148, 163, 184, 0.28) 1px, transparent 1px);
+  background-size: 18px 18px;
+  outline: none;
+  touch-action: none;
+}
+.topo-viewport:focus-visible { box-shadow: inset 0 0 0 2px rgba(37, 99, 235, 0.35); }
+.topo-viewport.is-dragging { cursor: grabbing; }
+
+.topo-stage {
+  position: absolute;
+  top: 0;
+  left: 0;
+  transform-origin: 0 0;
+  will-change: transform;
+}
+
+.topo-svg { display: block; }
 
 .topo-edge__path {
   transition: stroke 0.15s;
@@ -126,21 +292,109 @@
   to { stroke-dashoffset: -10; }
 }
 
-.topo-node { cursor: pointer; }
-.topo-node:hover rect { filter: drop-shadow(0 2px 6px rgba(37, 99, 235, 0.25)); }
+.topo-node { cursor: pointer; transition: opacity 0.15s ease; }
+.topo-node:hover rect:first-of-type { filter: drop-shadow(0 2px 6px rgba(37, 99, 235, 0.25)); }
+/* hover/选中时压暗无关节点，让"一条链路"自己浮出来 */
+.topo-node--dim { opacity: 0.28; }
+.topo-node--hit rect:first-of-type { filter: drop-shadow(0 0 0 3px rgba(124, 58, 237, 0.14)); }
 
 .topo-empty {
   display: grid;
   place-items: center;
-  height: 320px;
+  height: 100%;
+  min-height: 200px;
   color: var(--text-tertiary, #8a93a6);
   font-size: 13px;
 }
 
+/* 画布左下角的操作提示 + 滚轮模式切换 */
+.topo-hints {
+  position: absolute;
+  left: 10px;
+  bottom: 8px;
+  right: 10px;
+  z-index: 3;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  pointer-events: none;
+}
+.topo-hints__text {
+  font-size: 11px;
+  color: var(--text-tertiary, #8a93a6);
+  background: rgba(255, 255, 255, 0.86);
+  border: 1px solid rgba(228, 231, 236, 0.9);
+  border-radius: 999px;
+  padding: 3px 9px;
+  backdrop-filter: blur(4px);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.topo-hints__modes {
+  margin-left: auto;
+  display: inline-flex;
+  pointer-events: auto;
+  background: rgba(255, 255, 255, 0.92);
+  border: 1px solid var(--border-color, #e4e7ec);
+  border-radius: 999px;
+  overflow: hidden;
+}
+.topo-hints__mode {
+  border: none;
+  background: transparent;
+  padding: 3px 10px;
+  font-family: inherit;
+  font-size: 11px;
+  color: var(--text-tertiary, #8a93a6);
+  cursor: pointer;
+}
+.topo-hints__mode.is-active { background: #e8effc; color: #2563eb; font-weight: 600; }
+.topo-hints__mode + .topo-hints__mode { border-left: 1px solid var(--border-color, #e4e7ec); }
+
+.topo-canvas-foot {
+  border-top: 1px solid var(--border-color, #e4e7ec);
+  padding: 8px 12px;
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  flex-wrap: wrap;
+}
+
+.topo-legend {
+  display: flex;
+  gap: 10px;
+  flex-wrap: wrap;
+  align-items: center;
+}
+.topo-legend--status { margin-left: auto; }
+.topo-legend__item {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+  color: var(--text-tertiary, #8a93a6);
+  border: 1px solid transparent;
+  background: transparent;
+  border-radius: 5px;
+  padding: 2px 5px;
+  font-family: inherit;
+}
+button.topo-legend__item { cursor: pointer; }
+button.topo-legend__item:hover { background: var(--hover-bg, #f2f4f7); color: var(--text-secondary, #64748b); }
+.topo-legend__item.is-off { opacity: 0.42; text-decoration: line-through; }
+.topo-legend__item i {
+  width: 9px;
+  height: 9px;
+  border-radius: 2px;
+  display: inline-block;
+}
+
+/* ---------- 扫描态 ---------- */
 .topo-scanline {
   position: absolute;
   inset: 0;
-  z-index: 2;
+  z-index: 4;
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -175,30 +429,9 @@
   color: var(--text-secondary, #4b5565);
 }
 
-.topo-legend {
-  display: flex;
-  gap: 14px;
-  flex-wrap: wrap;
-  padding: 8px 10px 10px;
-  border-top: 1px dashed var(--border-color, #e4e7ec);
-}
-.topo-legend__item {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  font-size: 11px;
-  color: var(--text-tertiary, #8a93a6);
-}
-.topo-legend__item i {
-  width: 9px;
-  height: 9px;
-  border-radius: 2px;
-  display: inline-block;
-}
-
-/* 详情侧栏 */
+/* ---------- 详情侧栏 ---------- */
 .topo-detail {
-  width: 260px;
+  width: 288px;
   flex-shrink: 0;
   background: var(--bg-card, #fff);
   border: 1px solid var(--border-color, #e4e7ec);
@@ -207,6 +440,8 @@
   display: flex;
   flex-direction: column;
   gap: 10px;
+  max-height: clamp(380px, calc(100vh - 300px), 920px);
+  overflow-y: auto;
 }
 .topo-detail__empty {
   color: var(--text-tertiary, #8a93a6);
@@ -214,6 +449,11 @@
   line-height: 1.8;
   margin: auto 0;
   text-align: center;
+}
+.topo-detail__empty-tip {
+  margin-top: 8px;
+  font-size: 11.5px;
+  color: var(--text-tertiary, #a3aab8);
 }
 .topo-detail__head {
   display: flex;
@@ -262,12 +502,78 @@
   flex-shrink: 0;
   min-width: 72px;
 }
-.topo-detail__row span { color: var(--text-secondary, #4b5565); }
+.topo-detail__row span { color: var(--text-secondary, #4b5565); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .topo-detail__mono { font-family: var(--mono-font, monospace); font-size: 11.5px; }
+
+/* 上下游依赖 */
+.topo-detail__rel {
+  border-top: 1px dashed var(--border-color, #e4e7ec);
+  padding-top: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.topo-detail__rel-title {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-secondary, #4b5565);
+}
+.topo-detail__rel-title em {
+  font-style: normal;
+  font-size: 11px;
+  color: #2563eb;
+  background: rgba(37, 99, 235, 0.1);
+  border-radius: 4px;
+  padding: 0 5px;
+}
+.topo-detail__rel-hint {
+  margin-left: auto;
+  font-size: 10.5px;
+  font-weight: 400;
+  color: var(--text-tertiary, #a3aab8);
+}
+.topo-detail__rel-empty { font-size: 11.5px; color: var(--text-tertiary, #a3aab8); }
+.topo-detail__rel-item {
+  text-align: left;
+  border: 1px solid transparent;
+  background: var(--hover-bg, #f6f7f9);
+  border-radius: 5px;
+  padding: 4px 8px;
+  font-family: inherit;
+  font-size: 11.5px;
+  color: var(--text-secondary, #4b5565);
+  cursor: pointer;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.topo-detail__rel-item:hover { border-color: #2563eb; color: #2563eb; background: #eef4ff; }
+
+.topo-detail__toggle {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--text-secondary, #4b5565);
+  cursor: pointer;
+}
+.topo-detail__toggle input { accent-color: #2563eb; }
+
 .topo-detail__actions {
   margin-top: auto;
   display: flex;
   gap: 8px;
   padding-top: 8px;
   border-top: 1px dashed var(--border-color, #e4e7ec);
+  flex-wrap: wrap;
+}
+
+/* 窄屏：详情栏落到画布下面，避免两栏都被挤扁 */
+@media (max-width: 1180px) {
+  .topo-workbench { flex-direction: column; }
+  .topo-detail { width: auto; max-height: none; }
+  .topo-canvas-card { height: clamp(340px, calc(100vh - 360px), 720px); }
 }
