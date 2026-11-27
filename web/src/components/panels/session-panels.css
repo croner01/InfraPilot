@@ -266,7 +266,8 @@
 /* ---------------- 指标面板 ---------------- */
 .ui-metrics {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  /* 右栏被拖窄时自动落成两列，不要硬挤三列把数字压掉 */
+  grid-template-columns: repeat(auto-fit, minmax(84px, 1fr));
   gap: 8px;
 }
 .ui-metrics__kpi {
@@ -278,6 +279,12 @@
   border-radius: var(--radius-md);
   background: var(--bg);
   min-width: 0;
+  /* 悬浮可看完整值：给一个可被发现的提示光标 */
+  cursor: help;
+}
+.ui-metrics__kpi:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
 }
 .ui-metrics__value {
   font-family: var(--font-mono);
@@ -285,9 +292,14 @@
   font-weight: 600;
   color: var(--text);
   font-variant-numeric: tabular-nums;
+  letter-spacing: -0.01em;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+/* 极端长值（本地化数字、负数、长单位）再降一档字号，宁可小一点也不截断 */
+.ui-metrics__value--long {
+  font-size: 12.5px;
 }
 .ui-metrics__label {
   font-size: 10.5px;

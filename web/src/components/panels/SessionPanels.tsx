@@ -9,6 +9,7 @@ import {
   type SessionUsage,
 } from '../../lib/api.js'
 import type { AgentSession, Remediation, TimelineEvent } from '../../lib/types.js'
+import { compactCost, compactDuration, compactNumber, exactCost, exactNumber } from '../../lib/format.js'
 import { HypothesisTree } from './HypothesisTree.js'
 import { AuditCallList } from '../conversation/ExecutionTrackPanel.js'
 import './session-panels.css'
@@ -269,6 +270,48 @@ export function ArtifactsPanel({ sessionId }: { sessionId: string }) {
   )
 }
 
+export type MetricKpi = {
+  label: string
+  /** 卡片里显示的紧凑值，保证默认不被截断 */
+  value: string
+  /** 悬浮 / 聚焦时给出的完整值 */
+  title: string
+}
+
+/** 指标卡数据（纯计算，便于单测）：紧凑值 + 完整值成对给出。 */
+export function buildMetricKpis(session: AgentSession, usage: SessionUsage | null): MetricKpi[] {
+  const calls = session.executedToolCalls ?? []
+  const failed = calls.filter((c) => c.result && c.result.success === false).length
+  const avgMs = calls.length
+    ? Math.round(calls.reduce((sum, c) => sum + (c.result?.durationMs ?? 0), 0) / calls.length)
+    : 0
+
+  return [
+    {
+      label: '推理迭代',
+      value: `${session.iteration}/${session.maxIterations}`,
+      title: `${session.iteration} / ${session.maxIterations} 轮`,
+    },
+    { label: '工具调用', value: String(calls.length), title: `${calls.length} 次工具调用` },
+    {
+      label: '总 token',
+      value: usage ? compactNumber(usage.totalTokens) : '—',
+      title: usage ? `${exactNumber(usage.totalTokens)} tokens` : '暂无用量数据',
+    },
+    {
+      label: '估算费用',
+      value: usage ? compactCost(usage.cost) : '—',
+      title: usage ? `${exactCost(usage.cost)}（按配置单价估算）` : '暂无用量数据',
+    },
+    {
+      label: '平均耗时',
+      value: compactDuration(avgMs),
+      title: calls.length ? `${avgMs} ms（${calls.length} 次调用的平均值）` : '尚无工具调用',
+    },
+    { label: '失败调用', value: String(failed), title: `${failed} 次失败` },
+  ]
+}
+
 /** 会话指标：token/费用/耗时 + 工具调用风险分布（数据来自 /usage 与审计上下文，不编造） */
 export function MetricsPanel({ session }: { session: AgentSession }) {
   const [usage, setUsage] = useState<SessionUsage | null>(null)
@@ -290,19 +333,7 @@ export function MetricsPanel({ session }: { session: AgentSession }) {
     return acc
   }, {})
   const total = calls.length || 1
-  const failed = calls.filter((c) => c.result && c.result.success === false).length
-  const avgMs = calls.length
-    ? Math.round(calls.reduce((sum, c) => sum + (c.result?.durationMs ?? 0), 0) / calls.length)
-    : 0
-
-  const kpis = [
-    { label: '推理迭代', value: `${session.iteration}/${session.maxIterations}` },
-    { label: '工具调用', value: String(calls.length) },
-    { label: '总 token', value: usage ? usage.totalTokens.toLocaleString('en-US') : '—' },
-    { label: '估算费用', value: usage ? `¥${usage.cost.toFixed(4)}` : '—' },
-    { label: '平均耗时', value: `${avgMs} ms` },
-    { label: '失败调用', value: String(failed) },
-  ]
+  const kpis = buildMetricKpis(session, usage)
 
   // 「对象 / 技能 / 最高风险」原在追踪面板底部，改造后迁到这里：
   // 它们是汇总统计，不该占用追踪面板的黄金位置。
@@ -333,8 +364,16 @@ export function MetricsPanel({ session }: { session: AgentSession }) {
       <div className="ui-panel__section-title">会话指标</div>
       <div className="ui-metrics">
         {kpis.map((kpi) => (
-          <div key={kpi.label} className="ui-metrics__kpi">
-            <span className="ui-metrics__value">{kpi.value}</span>
+          <div
+            key={kpi.label}
+            className="ui-metrics__kpi"
+            title={`${kpi.label}：${kpi.title}`}
+            aria-label={`${kpi.label}：${kpi.title}`}
+            tabIndex={0}
+          >
+            <span className={`ui-metrics__value${kpi.value.length > 6 ? ' ui-metrics__value--long' : ''}`}>
+              {kpi.value}
+            </span>
             <span className="ui-metrics__label">{kpi.label}</span>
           </div>
         ))}
