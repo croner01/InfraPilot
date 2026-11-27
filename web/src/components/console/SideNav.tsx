@@ -60,25 +60,61 @@ interface SideNavProps {
   activeView: ViewKey
   alertCount: number
   onNavigate: (view: ViewKey) => void
+  /** 收起成图标窄栏，把横向空间让给对话区 */
+  collapsed?: boolean
+  onToggle?: (collapsed: boolean) => void
 }
 
 /** 左侧导航：只承载「工作台 / 资源」入口；会话清单由 SessionColumn 独立成列。 */
-export function SideNav({ activeView, alertCount, onNavigate }: SideNavProps) {
+export function SideNav({
+  activeView,
+  alertCount,
+  onNavigate,
+  collapsed = false,
+  onToggle,
+}: SideNavProps) {
   const items = workspaceNav.map((item) => ({
     ...item,
     badge: item.key === 'alerts' ? alertCount : undefined,
   }))
 
   return (
-    <aside className="ui-sidenav">
+    <aside
+      className={`ui-sidenav${collapsed ? ' ui-sidenav--collapsed' : ''}`}
+      aria-label="主导航"
+    >
       <div className="ui-sidenav__group">工作区</div>
       {items.map((item) => (
-        <NavButton key={item.key} item={item} active={activeView === item.key} onNavigate={onNavigate} />
+        <NavButton
+          key={item.key}
+          item={item}
+          active={activeView === item.key}
+          collapsed={collapsed}
+          onNavigate={onNavigate}
+        />
       ))}
       <div className="ui-sidenav__group">资源</div>
       {resourceNav.map((item) => (
-        <NavButton key={item.key} item={item} active={activeView === item.key} onNavigate={onNavigate} />
+        <NavButton
+          key={item.key}
+          item={item}
+          active={activeView === item.key}
+          collapsed={collapsed}
+          onNavigate={onNavigate}
+        />
       ))}
+      {/* 收起入口常驻在底部：即使导航只剩图标列，也始终能展开回来 */}
+      <button
+        type="button"
+        className="ui-sidenav__toggle"
+        onClick={() => onToggle?.(!collapsed)}
+        title={collapsed ? '展开导航' : '收起导航'}
+        aria-label={collapsed ? '展开导航' : '收起导航'}
+        aria-expanded={!collapsed}
+      >
+        <span className="ui-sidenav__toggle-arrow">{collapsed ? '»' : '«'}</span>
+        <span className="ui-sidenav__toggle-text">收起导航</span>
+      </button>
     </aside>
   )
 }
@@ -86,10 +122,12 @@ export function SideNav({ activeView, alertCount, onNavigate }: SideNavProps) {
 function NavButton({
   item,
   active,
+  collapsed,
   onNavigate,
 }: {
   item: NavItem
   active: boolean
+  collapsed: boolean
   onNavigate: (view: ViewKey) => void
 }) {
   return (
@@ -97,12 +135,24 @@ function NavButton({
       type="button"
       className={`ui-nav-item${active ? ' ui-nav-item--active' : ''}`}
       onClick={() => onNavigate(item.key)}
+      // 收起时文字不在视觉里，靠 title / aria-label 兜住可读性；角标数字也挪进 title
+      title={
+        collapsed
+          ? `${item.label}${item.badge !== undefined && item.badge > 0 ? ` · ${item.badge}` : ''}`
+          : undefined
+      }
+      aria-label={collapsed ? item.label : undefined}
     >
       {item.icon}
       <span className="ui-nav-item__label">{item.label}</span>
-      {item.badge !== undefined && item.badge > 0 && (
-        <span className="ui-nav-item__badge">{item.badge}</span>
-      )}
+      {item.badge !== undefined &&
+        item.badge > 0 &&
+        // 60px 窄栏放不下数字气泡，会压住图标；收起态只留一个提示点，数字看 hover
+        (collapsed ? (
+          <span className="ui-nav-item__badge ui-nav-item__badge--dot" aria-hidden="true" />
+        ) : (
+          <span className="ui-nav-item__badge">{item.badge}</span>
+        ))}
     </button>
   )
 }

@@ -8,6 +8,7 @@
   flex-direction: column;
   gap: 4px;
   min-height: 0;
+  transition: width 0.18s ease, flex-basis 0.18s ease, padding 0.18s ease;
 }
 .ui-sidenav__group {
   font-size: 11px;
@@ -58,4 +59,87 @@
 .ui-nav-item--active .ui-nav-item__badge {
   background: var(--accent);
   color: #fff;
+}
+
+/* ============================================================================
+   Collapsed rail：只留图标，把横向空间还给对话区
+   ============================================================================ */
+
+.ui-sidenav--collapsed {
+  width: 60px;
+  flex: 0 0 60px;
+  padding: 14px 8px 10px;
+  gap: 2px;
+}
+/* 分组标题压成一条细分隔线 */
+.ui-sidenav--collapsed .ui-sidenav__group {
+  height: 1px;
+  padding: 0;
+  margin: 8px 6px;
+  background: var(--border);
+  font-size: 0;
+  line-height: 0;
+  overflow: hidden;
+}
+.ui-sidenav--collapsed .ui-nav-item {
+  justify-content: center;
+  gap: 0;
+  padding: 0;
+  height: 38px;
+  position: relative;
+}
+.ui-sidenav--collapsed .ui-nav-item__label {
+  display: none;
+}
+.ui-sidenav--collapsed .ui-nav-item__badge--dot {
+  position: absolute;
+  top: 7px;
+  right: 7px;
+  width: 7px;
+  height: 7px;
+  min-width: 0;
+  padding: 0;
+  border-radius: 50%;
+  background: var(--accent);
+  /* 与图标之间留一道缝，避免看起来像是图标的一部分 */
+  box-shadow: 0 0 0 2px var(--panel);
+}
+.ui-nav-item--active .ui-nav-item__badge--dot {
+  background: var(--accent);
+}
+
+.ui-sidenav__toggle {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: auto;
+  height: 32px;
+  padding: 0 10px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-3);
+  font-size: 12.5px;
+  font-family: var(--font-sans);
+  cursor: pointer;
+  text-align: left;
+  transition: background 0.12s ease, color 0.12s ease;
+}
+.ui-sidenav__toggle:hover {
+  background: var(--bg);
+  color: var(--text);
+}
+.ui-sidenav__toggle-arrow {
+  flex: 0 0 17px;
+  width: 17px;
+  text-align: center;
+  font-size: 14px;
+  line-height: 1;
+}
+.ui-sidenav--collapsed .ui-sidenav__toggle {
+  justify-content: center;
+  padding: 0;
+}
+.ui-sidenav--collapsed .ui-sidenav__toggle-text {
+  display: none;
 }

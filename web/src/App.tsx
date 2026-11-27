@@ -69,6 +69,7 @@ interface PersistedUiState {
   rightTab?: PanelTab;
   rightPanelOpen?: boolean;
   sessionListOpen?: boolean;
+  navCollapsed?: boolean;
 }
 
 /** 刷新后恢复上次打开的会话与面板状态（后端短暂 502 时也不至于「会话丢失」） */
@@ -661,6 +662,10 @@ export default function App() {
 
   const [rightTab, setRightTab] = useState<PanelTab>(storedUi.rightTab ?? "track");
   const [sessionListOpen, setSessionListOpen] = useState(storedUi.sessionListOpen ?? true);
+  // 窄屏（<1280）默认收起导航：三个固定列同时展开时对话区只剩一半宽
+  const [navCollapsed, setNavCollapsed] = useState(
+    storedUi.navCollapsed ?? (typeof window !== 'undefined' && window.innerWidth < 1280),
+  );
   const [rightPanelOpen, setRightPanelOpen] = useState(storedUi.rightPanelOpen ?? true);
   const [highlightEvidenceId, setHighlightEvidenceId] = useState<string | null>(null);
   // 告警中心的状态筛选由这里持有：顶栏「活跃告警」要落到「待处理」，左侧导航进入则从「全部」开始
@@ -671,12 +676,19 @@ export default function App() {
     try {
       localStorage.setItem(
         UI_STATE_KEY,
-        JSON.stringify({ currentId, currentView, rightTab, rightPanelOpen, sessionListOpen }),
+        JSON.stringify({
+          currentId,
+          currentView,
+          rightTab,
+          rightPanelOpen,
+          sessionListOpen,
+          navCollapsed,
+        }),
       );
     } catch {
       // localStorage 不可用时忽略（隐私模式等）
     }
-  }, [currentId, currentView, rightTab, rightPanelOpen, sessionListOpen]);
+  }, [currentId, currentView, rightTab, rightPanelOpen, sessionListOpen, navCollapsed]);
 
   const handleCitationClick = (evidenceId: string) => {
     setHighlightEvidenceId(evidenceId);
@@ -746,7 +758,13 @@ export default function App() {
         }
       />
       <div className="app__body">
-        <SideNav activeView={currentView} alertCount={activeAlerts} onNavigate={handleNavigate} />
+        <SideNav
+          activeView={currentView}
+          alertCount={activeAlerts}
+          onNavigate={handleNavigate}
+          collapsed={navCollapsed}
+          onToggle={setNavCollapsed}
+        />
         {currentView === "sessions" && (
           <SessionColumn
             activeSessions={activeSessions}

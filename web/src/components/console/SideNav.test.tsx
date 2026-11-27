@@ -27,6 +27,31 @@ describe('SideNav', () => {
     expect(onNavigate).toHaveBeenCalledWith('knowledge')
   })
 
+  it('collapses into an icon rail and can be expanded back', async () => {
+    const onToggle = vi.fn()
+    const user = userEvent.setup()
+    const { container } = render(<SideNav {...baseProps} collapsed onToggle={onToggle} />)
+    expect(container.querySelector('.ui-sidenav--collapsed')).toBeTruthy()
+    // 收起后文字靠 title / aria-label 兜底，图标仍在
+    const alerts = screen.getByRole('button', { name: '告警中心' })
+    expect(alerts.getAttribute('title')).toContain('告警中心')
+    // 收起态用圆点提示，不再渲染会压住图标的数字气泡
+    expect(alerts.querySelector('.ui-nav-item__badge--dot')).toBeTruthy()
+    await user.click(screen.getByRole('button', { name: '展开导航' }))
+    expect(onToggle).toHaveBeenCalledWith(false)
+  })
+
+  it('asks to collapse when expanded', async () => {
+    const onToggle = vi.fn()
+    const user = userEvent.setup()
+    const { container } = render(<SideNav {...baseProps} onToggle={onToggle} />)
+    expect(container.querySelector('.ui-sidenav--collapsed')).toBeNull()
+    const toggle = screen.getByRole('button', { name: '收起导航' })
+    expect(toggle.getAttribute('aria-expanded')).toBe('true')
+    await user.click(toggle)
+    expect(onToggle).toHaveBeenCalledWith(true)
+  })
+
   it('keeps the nav column free of the session list (它已独立成列)', () => {
     const { container } = render(<SideNav {...baseProps} activeView="sessions" />)
     expect(container.querySelector('.ui-session-list')).toBeNull()
