@@ -57,6 +57,7 @@ import { mergeTimeline } from "./lib/timeline.js";
 import { pickApprovalTarget } from "./lib/approval-target.js";
 import {
   RUNNING_SESSION_STATUSES,
+  sessionGroup,
   sessionIdLabel,
   sessionStateClass,
   sessionStateLabel,
@@ -537,8 +538,10 @@ export default function App() {
     s.status.toLowerCase().includes(search.toLowerCase())
   );
 
-  const activeSessions = filteredSessions.filter((s) => s.status !== "closed");
-  const closedSessions = filteredSessions.filter((s) => s.status === "closed");
+  // concluded 是终态，归「已完成」；只有真正在跑的（含等待审批 / 停滞）才算「进行中」
+  const activeSessions = filteredSessions.filter((s) => sessionGroup(s.status) === "active");
+  const concludedSessions = filteredSessions.filter((s) => sessionGroup(s.status) === "done");
+  const closedSessions = filteredSessions.filter((s) => sessionGroup(s.status) === "closed");
 
   const pendingApprovals = sessions.reduce((count, session) => count + session.pendingToolCalls.length, 0);
 
@@ -774,6 +777,7 @@ export default function App() {
         {currentView === "sessions" && (
           <SessionColumn
             activeSessions={activeSessions}
+            concludedSessions={concludedSessions}
             closedSessions={closedSessions}
             currentId={currentId}
             search={search}

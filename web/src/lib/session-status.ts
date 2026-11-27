@@ -59,3 +59,16 @@ export function sessionIdLabel(id: string | null | undefined, length = 8): strin
   const size = Math.max(1, Math.trunc(length))
   return `#${raw.slice(0, size)}`
 }
+
+/** 会话清单的三个分组：真正在跑的、已得出结论的、已关闭归档的 */
+export type SessionGroup = 'active' | 'done' | 'closed'
+
+/**
+ * 状态 → 分组。`concluded` 已经是终态（用户再追问时后端会把 status 置回 executing），
+ * 所以它属于「已完成」，不能继续挂在「进行中」里。
+ */
+export function sessionGroup(status: SessionStatus): SessionGroup {
+  if (status === 'concluded') return 'done'
+  if (status === 'closed') return 'closed'
+  return 'active'
+}

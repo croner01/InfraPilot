@@ -7,7 +7,7 @@ import type { AgentSession } from '../../lib/types.js'
 const makeSession = (over: Partial<AgentSession>): AgentSession => ({
   id: 's1',
   title: 'order-api 排查',
-  status: 'concluded',
+  status: 'executing',
   createdAt: '2026-08-25T10:00:00Z',
   updatedAt: '2026-08-25T10:30:00Z',
   incidentSummary: '',
@@ -21,10 +21,11 @@ const makeSession = (over: Partial<AgentSession>): AgentSession => ({
 })
 
 describe('SessionList', () => {
-  it('renders active and closed groups', () => {
+  it('splits running, done and archived sessions into three groups', () => {
     render(
       <SessionList
         activeSessions={[makeSession({})]}
+        concludedSessions={[makeSession({ id: 's3', title: '节点网卡链路中断', status: 'concluded' })]}
         closedSessions={[makeSession({ id: 's2', title: 'node-08 磁盘排查', status: 'closed' })]}
         currentId="s1"
         search=""
@@ -36,7 +37,48 @@ describe('SessionList', () => {
     )
     expect(screen.getByText('order-api 排查')).toBeInTheDocument()
     expect(screen.getByText(/进行中 \(1\)/)).toBeInTheDocument()
+    expect(screen.getByText(/已完成 \(1\)/)).toBeInTheDocument()
     expect(screen.getByText(/历史会话 \(1\)/)).toBeInTheDocument()
+  })
+
+  it('never counts a concluded session as running', () => {
+    render(
+      <SessionList
+        activeSessions={[]}
+        concludedSessions={[
+          makeSession({ id: 's1', title: '第一个结论会话', status: 'concluded' }),
+          makeSession({ id: 's2', title: '第二个结论会话', status: 'concluded' }),
+        ]}
+        closedSessions={[]}
+        currentId={null}
+        search=""
+        onSearch={() => {}}
+        onSelect={() => {}}
+        onDelete={() => {}}
+        onTitleSave={() => {}}
+      />,
+    )
+    expect(screen.getByText(/已完成 \(2\)/)).toBeInTheDocument()
+    expect(screen.queryByText(/进行中/)).not.toBeInTheDocument()
+    expect(screen.queryByText(/历史会话/)).not.toBeInTheDocument()
+  })
+
+  it('hides empty groups and explains an empty search result', () => {
+    render(
+      <SessionList
+        activeSessions={[]}
+        concludedSessions={[]}
+        closedSessions={[]}
+        currentId={null}
+        search="不存在的会话"
+        onSearch={() => {}}
+        onSelect={() => {}}
+        onDelete={() => {}}
+        onTitleSave={() => {}}
+      />,
+    )
+    expect(screen.getByText('没有匹配的会话')).toBeInTheDocument()
+    expect(screen.queryByText('暂无会话')).not.toBeInTheDocument()
   })
 
   it('selects and deletes a session', async () => {
@@ -46,6 +88,7 @@ describe('SessionList', () => {
     render(
       <SessionList
         activeSessions={[makeSession({})]}
+        concludedSessions={[]}
         closedSessions={[]}
         currentId={null}
         search=""

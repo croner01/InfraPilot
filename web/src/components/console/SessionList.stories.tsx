@@ -26,7 +26,8 @@ const makeSession = (id: string, title: string, status: SessionStatus) => ({
 
 export const Default: Story = {
   args: {
-    activeSessions: [makeSession('s1', 'order-api 内存异常排查', 'concluded')],
+    activeSessions: [makeSession('s1', 'order-api 内存异常排查', 'executing')],
+    concludedSessions: [makeSession('s3', 'ironic conductor 心跳超时', 'concluded')],
     closedSessions: [makeSession('s2', 'node-08 磁盘排查', 'closed')],
     currentId: 's1',
     search: '',

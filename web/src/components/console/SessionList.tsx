@@ -6,6 +6,7 @@ import './session-list.css'
 
 interface SessionListProps {
   activeSessions: AgentSession[]
+  concludedSessions: AgentSession[]
   closedSessions: AgentSession[]
   currentId: string | null
   search: string
@@ -17,6 +18,7 @@ interface SessionListProps {
 
 export function SessionList({
   activeSessions,
+  concludedSessions,
   closedSessions,
   currentId,
   search,
@@ -55,8 +57,12 @@ export function SessionList({
         />
       </div>
       <div className="ui-session-list__content">
-        {renderGroup('进行中', activeSessions)}
-        {renderGroup('历史会话', closedSessions)}
+        {activeSessions.length + concludedSessions.length + closedSessions.length === 0 && (
+          <div className="ui-session-list__empty">{search ? '没有匹配的会话' : '暂无会话'}</div>
+        )}
+        {activeSessions.length > 0 && renderGroup('进行中', activeSessions)}
+        {concludedSessions.length > 0 && renderGroup('已完成', concludedSessions)}
+        {closedSessions.length > 0 && renderGroup('历史会话', closedSessions)}
       </div>
     </div>
   )

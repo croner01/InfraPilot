@@ -1,5 +1,11 @@
 import { describe, expect, it } from 'vitest'
-import { sessionIdLabel, sessionStateClass, sessionStateLabel } from './session-status.js'
+import {
+  RUNNING_SESSION_STATUSES,
+  sessionGroup,
+  sessionIdLabel,
+  sessionStateClass,
+  sessionStateLabel,
+} from './session-status.js'
 
 describe('session state label', () => {
   it('keeps the normal wording for a healthy running session', () => {
@@ -39,5 +45,21 @@ describe('sessionIdLabel', () => {
 
   it('trims surrounding whitespace copied from logs', () => {
     expect(sessionIdLabel('  3f2b9c81-1d4a  ')).toBe('#3f2b9c81')
+  })
+})
+
+describe('sessionGroup', () => {
+  it('puts a concluded session in the done group, not the running one', () => {
+    expect(sessionGroup('concluded')).toBe('done')
+  })
+
+  it('keeps every in-flight status in the running group', () => {
+    for (const status of RUNNING_SESSION_STATUSES) {
+      expect(sessionGroup(status)).toBe('active')
+    }
+  })
+
+  it('treats closed sessions as archive', () => {
+    expect(sessionGroup('closed')).toBe('closed')
   })
 })
