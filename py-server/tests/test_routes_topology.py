@@ -168,3 +168,33 @@ def test_zero_replica_workload_is_idle_not_warn(fake_cluster_idle):
 def test_topology_route_reports_idle_without_error_count(client, fake_cluster_idle):
     body = client.get("/api/topology").json()
     assert body["nodes"][0]["status"] == "idle"
+
+def test_statefulset_and_daemonset_are_discovered(monkeypatch):
+    """StatefulSet / DaemonSet 也要进图，否则 OpenStack 命名空间会缺一半节点。"""
+
+    class _Apps:
+        def list_deployment_for_all_namespaces(self):
+            return _ns(items=[])
+
+        def list_stateful_set_for_all_namespaces(self):
+            return _ns(items=[_deployment("galera", "openstack", {"app": "galera"}, 3, 2)])
+
+        def list_daemon_set_for_all_namespaces(self):
+            ds = _ns(
+                metadata=_ns(namespace="openstack", name="neutron-agent", labels={"app": "agent"}),
+                spec=_ns(),
+                status=_ns(desired_number_scheduled=6, number_ready=5),
+            )
+            return _ns(items=[ds])
+
+    monkeypatch.setattr(topology, "_core", lambda *a, **k: _FakeServices())
+    monkeypatch.setattr(topology, "_apps", lambda *a, **k: _Apps())
+    monkeypatch.setattr(k8s_clusters, "networking_api", lambda *a, **k: _FakeNetworking())
+
+    data = topology._collect_sync(None, 200)
+    nodes = {n["id"]: n for n in data["nodes"]}
+    assert nodes["openstack/galera"]["replicas"] == "2/3"
+    assert nodes["openstack/galera"]["status"] == "warn"
+    # DaemonSet 没有 spec.replicas，按 desired/ready 计算
+    assert nodes["openstack/neutron-agent"]["replicas"] == "5/6"
+    assert nodes["openstack/neutron-agent"]["status"] == "warn"

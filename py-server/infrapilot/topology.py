@@ -45,18 +45,46 @@ def _status_from_replicas(desired: int, available: int) -> str:
     return "ok"
 
 
+_WORKLOAD_SOURCES = (
+    ("deployment", "list_deployment_for_all_namespaces", "list_namespaced_deployment"),
+    ("statefulset", "list_stateful_set_for_all_namespaces", "list_namespaced_stateful_set"),
+    ("daemonset", "list_daemon_set_for_all_namespaces", "list_namespaced_daemon_set"),
+)
+
+
+def _workload_replicas(obj: Any, kind: str) -> tuple[int, int]:
+    """副本字段因工作负载类型而异。
+
+    Deployment / StatefulSet 看 spec.replicas 与 status.available_replicas；
+    DaemonSet 没有 replicas 概念，只有"该调度几个节点"与"几个就绪"。
+    """
+    if kind == "daemonset":
+        return (
+            int(getattr(obj.status, "desired_number_scheduled", 0) or 0),
+            int(getattr(obj.status, "number_ready", 0) or 0),
+        )
+    return (
+        int(getattr(obj.spec, "replicas", 0) or 0),
+        int(getattr(obj.status, "available_replicas", 0) or 0),
+    )
+
+
 def _collect_sync(namespace: Optional[str], limit: int) -> dict[str, Any]:
     # 集群解析（含未登记远端集群时的本地 kubeconfig 兜底）统一由 k8s_clusters 负责。
     core, apps = _core(), _apps()
     networking = k8s_clusters.networking_api()
 
-    deploy_items: list[Any] = []
     svc_items: list[Any] = []
     ing_items: list[Any] = []
-    try:
-        deploy_items = apps.list_deployment_for_all_namespaces().items if not namespace else apps.list_namespaced_deployment(namespace).items
-    except Exception:  # noqa: BLE001
-        deploy_items = []
+    # Deployment / StatefulSet / DaemonSet 都可能承载服务（OpenStack 的 galera、rabbitmq
+    # 是 StatefulSet，CNI/监控 Agent 是 DaemonSet），只列 Deployment 会让拓扑缺一大块。
+    workloads: list[tuple[Any, str]] = []
+    for wkind, all_method, ns_method in _WORKLOAD_SOURCES:
+        try:
+            items = getattr(apps, ns_method)(namespace).items if namespace else getattr(apps, all_method)().items
+        except Exception:  # noqa: BLE001
+            items = []
+        workloads.extend((item, wkind) for item in items)
     try:
         svc_items = core.list_service_for_all_namespaces().items if not namespace else core.list_namespaced_service(namespace).items
     except Exception:  # noqa: BLE001
@@ -80,11 +108,10 @@ def _collect_sync(namespace: Optional[str], limit: int) -> dict[str, Any]:
         node_ids.add(item["id"])
         nodes.append(item)
 
-    deploy_by_ns: dict[str, list[Any]] = {}
-    for d in deploy_items:
+    workload_by_ns: dict[str, list[tuple[Any, str]]] = {}
+    for d, wkind in workloads:
         ns, name = (d.metadata.namespace or "default"), d.metadata.name
-        desired = int(getattr(d.spec, "replicas", 0) or 0)
-        available = int(getattr(d.status, "available_replicas", 0) or 0)
+        desired, available = _workload_replicas(d, wkind)
         labels = dict(d.metadata.labels or {})
         add_node(
             {
@@ -97,7 +124,7 @@ def _collect_sync(namespace: Optional[str], limit: int) -> dict[str, Any]:
                 "labels": labels,
             }
         )
-        deploy_by_ns.setdefault(ns, []).append(d)
+        workload_by_ns.setdefault(ns, []).append((d, wkind))
 
     for s in svc_items:
         ns, name = (s.metadata.namespace or "default"), s.metadata.name
@@ -128,12 +155,11 @@ def _collect_sync(namespace: Optional[str], limit: int) -> dict[str, Any]:
         selector = dict((s.spec.selector if s.spec else None) or {})
         if not selector:
             continue
-        for d in deploy_by_ns.get(ns, []):
-            d_labels = dict(d.metadata.labels or {})
-            if all(d_labels.get(k) == v for k, v in selector.items()):
-                desired = int(getattr(d.spec, "replicas", 0) or 0)
-                available = int(getattr(d.status, "available_replicas", 0) or 0)
-                add_edge(node_id(ns, name), node_id(ns, d.metadata.name), "调度", _status_from_replicas(desired, available))
+        for w, wkind in workload_by_ns.get(ns, []):
+            w_labels = dict(w.metadata.labels or {})
+            if all(w_labels.get(k) == v for k, v in selector.items()):
+                desired, available = _workload_replicas(w, wkind)
+                add_edge(node_id(ns, name), node_id(ns, w.metadata.name), "调度", _status_from_replicas(desired, available))
 
     # Ingress → Service：规则 backend
     for ing in ing_items:
