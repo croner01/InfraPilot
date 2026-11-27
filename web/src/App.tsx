@@ -83,10 +83,6 @@ function loadUiState(): PersistedUiState {
 
 const DEFAULT_SESSION_POLICY: SessionPolicy = { approvalMode: "confirm", scope: "allow", model: null };
 
-function classNames(...arr: (string | false | undefined)[]) {
-  return arr.filter(Boolean).join(" ");
-}
-
 function formatTime(iso: string) {
   return new Date(iso).toLocaleString("zh-CN", { hour12: false });
 }
