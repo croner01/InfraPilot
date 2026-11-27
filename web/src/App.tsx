@@ -377,12 +377,23 @@ export default function App() {
     await refreshSessions();
   };
 
+  // 发送闸门用 ref 而不是 loading state：state 更新是异步的，
+  // 回车 + 点按钮连击时两次调用都会读到「还没 loading」，把同一条消息发两轮。
+  const sendingRef = useRef(false);
+
   const handleSend = async () => {
-    if (!currentId || !input.trim()) return;
-    setLoading(true);
-    await sendMessage(currentId, input.trim(), (err) => notify(err.message));
+    if (!currentId || !input.trim() || sendingRef.current) return;
+    sendingRef.current = true;
+    const text = input.trim();
+    // 先清空再 await：即使有第二次触发，也拿不到同一段文本
     setInput("");
-    setLoading(false);
+    setLoading(true);
+    try {
+      await sendMessage(currentId, text, (err) => notify(err.message));
+    } finally {
+      sendingRef.current = false;
+      setLoading(false);
+    }
     // 后端会用首个问题给占位标题命名，这里立即拉一次会话，顶栏/清单同步显示真实标题
     void refreshSessions();
   };

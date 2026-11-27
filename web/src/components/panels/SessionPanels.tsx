@@ -93,6 +93,51 @@ export function RemediationPanel({ remediation, status }: { remediation?: Remedi
 }
 
 /** 审计：优先服务端审计表（含审批人/哈希），为空时回退到事件流调用记录 */
+/**
+ * 审计参数摘要。
+ *
+ * 之前审计只显示 `prom.instant_query`，看不出那一串相同名字背后是不是同一条 PromQL，
+ * 于是「模型重复查同一个指标」和「模型查了 6 个不同维度」在界面上长得一模一样。
+ */
+export function auditArgsDigest(raw: unknown, limit = 42): string {
+  let args: any = raw
+  if (typeof args === "string") {
+    try {
+      args = JSON.parse(args)
+    } catch {
+      return ""
+    }
+  }
+  if (!args || typeof args !== "object") return ""
+  const priority = [
+    "query",
+    "promql",
+    "keyword",
+    "name",
+    "namespace",
+    "pod_name",
+    "deployment_name",
+    "service",
+    "host",
+    "label",
+    "index_prefix",
+  ]
+  const parts: string[] = []
+  for (const key of priority) {
+    const value = (args as Record<string, unknown>)[key]
+    if (value === undefined || value === null || value === "") continue
+    const text = String(value).replace(/\s+/g, " ").trim()
+    parts.push(`${key}=${text.length > limit ? `${text.slice(0, limit - 1)}…` : text}`)
+    if (parts.length >= 2) break
+  }
+  if (!parts.length) {
+    for (const [key, value] of Object.entries(args).slice(0, 2)) {
+      if (["string", "number", "boolean"].includes(typeof value)) parts.push(`${key}=${value}`)
+    }
+  }
+  return parts.join(" ")
+}
+
 export function AuditPanel({ session, events }: { session: AgentSession; events: TimelineEvent[] }) {
   const [rows, setRows] = useState<any[] | null>(null)
   const [loading, setLoading] = useState(true)
@@ -129,6 +174,10 @@ export function AuditPanel({ session, events }: { session: AgentSession; events:
       <ul className="ui-audit">
         {rows.map((row: any, idx: number) => {
           const ok = Number(row.success) === 1 || row.success === true
+          const digest = auditArgsDigest(row.args)
+          // 悬浮看完整参数：右栏窄，列表里只能放前几十个字符
+          const digestTitle = auditArgsDigest(row.args, 240)
+          const cacheHit = Number(row.cache_hit) === 1 || row.cacheHit === true
           return (
             <li key={idx} className="ui-audit__row">
               <span className={`ui-audit__dot${ok ? ' ui-audit__dot--ok' : ' ui-audit__dot--fail'}`} />
@@ -139,13 +188,25 @@ export function AuditPanel({ session, events }: { session: AgentSession; events:
                   <span className={`risk-badge risk-badge--${row.risk_level ?? 'readonly'}`}>{row.risk_level ?? 'readonly'}</span>
                   <span>{ok ? '成功' : '失败'}</span>
                   {row.approved_by && <span>审批 {row.approved_by}</span>}
+                  {cacheHit && (
+                    <span className="ui-audit__cache" title="命中本会话只读缓存，未真实请求数据源">
+                      缓存
+                    </span>
+                  )}
                 </div>
+                {digest && (
+                  <div className="ui-audit__args" title={digestTitle}>
+                    {digest}
+                  </div>
+                )}
               </div>
             </li>
           )
         })}
       </ul>
-      <div className="ui-panel__hint">审计表由 Command Gateway 落库，含审批哈希与脱敏输出。</div>
+      <div className="ui-panel__hint">
+        审计表由 Command Gateway 落库，含审批哈希与脱敏输出。「缓存」表示该次未真实请求数据源，复用了本会话同参数的只读结果。
+      </div>
     </div>
   )
 }
