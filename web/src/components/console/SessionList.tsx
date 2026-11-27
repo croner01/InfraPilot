@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import type { AgentSession } from '../../lib/types.js'
 import { formatTime } from '../../lib/format.js'
-import { RUNNING_SESSION_STATUSES, sessionStatusClass as statusClass, sessionStatusText as statusText } from '../../lib/session-status.js'
+import { RUNNING_SESSION_STATUSES, sessionStateClass, sessionStateLabel } from '../../lib/session-status.js'
 import './session-list.css'
 
 interface SessionListProps {
@@ -146,8 +146,8 @@ function SessionListItem({
         </span>
       </div>
       <div className="ui-session-item__meta">
-        <span className={`ui-status ${statusClass[session.status] ?? ''}`}>
-          {statusText[session.status] ?? session.status}
+        <span className={`ui-status ${sessionStateClass(session)}`}>
+          {sessionStateLabel(session)}
         </span>
         {scope && <span className="ui-session-item__scope" title={`会话 ${session.id}`}>{scope}</span>}
         <span className="ui-session-item__time">{formatTime(session.updatedAt)}</span>

@@ -57,8 +57,8 @@ import { mergeTimeline } from "./lib/timeline.js";
 import { pickApprovalTarget } from "./lib/approval-target.js";
 import {
   RUNNING_SESSION_STATUSES,
-  sessionStatusClass,
-  sessionStatusText,
+  sessionStateClass,
+  sessionStateLabel,
 } from "./lib/session-status.js";
 
 const UI_STATE_KEY = "infrapilot.uiState";
@@ -140,7 +140,11 @@ export default function App() {
     reflecting: '正在综合分析证据…',
     remediating: '正在执行修复…',
   };
-  const running = !!currentSession && RUNNING_STATUSES.has(currentSession.status);
+  // 僵尸会话（状态还写着执行中，但后端已无活动轮次且长时间无事件）不再当作「在跑」：
+  // 否则输入框与「思考中」暗示任务还在推进，用户只能干等。
+  const sessionStalled = !!currentSession?.stalled;
+  const liveRunning = !!currentSession && RUNNING_STATUSES.has(currentSession.status);
+  const running = liveRunning && !sessionStalled;
   const statusMessage = currentSession ? STATUS_MESSAGE[currentSession.status] : undefined;
   // 进度取「事件流 / 会话状态」中更靠后的阶段：事件实时到达，状态可能滞后一轮刷新
   const sessionProgress = progressFromEvents(events, currentSession?.status);
@@ -813,6 +817,39 @@ export default function App() {
                   rightPanelOpen={rightPanelOpen}
                   onToggleRightPanel={() => setRightPanelOpen((v) => !v)}
                 />
+                {/* 卡住时把原因摆到明面上：后端还有没有活动轮次、多久没动、失败原因是什么。
+                    收尾之后 lastError 仍留着，所以「已关闭」也继续解释，而不是把原因一起关掉。 */}
+                {(currentSession.stalled ||
+                  (currentSession.status === "closed" && currentSession.lastError)) && (
+                  <div className="session-bar__stall" role="status">
+                    <span className="session-bar__stall-dot" aria-hidden />
+                    <span
+                      className="session-bar__stall-text"
+                      title={currentSession.lastError ?? undefined}
+                    >
+                      {currentSession.stalled ? "任务已停止响应：后端已无活动轮次" : "本轮异常结束"}
+                      {currentSession.lastEventAt
+                        ? ` · 最后活动 ${new Date(currentSession.lastEventAt).toLocaleTimeString("zh-CN", {
+                            hour12: false,
+                          })}`
+                        : ""}
+                      {typeof currentSession.idleSeconds === "number" && currentSession.idleSeconds >= 60
+                        ? `（${Math.floor(currentSession.idleSeconds / 60)} 分钟前）`
+                        : ""}
+                      {currentSession.lastError ? ` · ${currentSession.lastError}` : ""}
+                    </span>
+                    {currentSession.stalled && (
+                      <button
+                        type="button"
+                        className="session-bar__stall-btn"
+                        disabled={stopping}
+                        onClick={() => void handleStop()}
+                      >
+                        {stopping ? "正在结束…" : "结束会话"}
+                      </button>
+                    )}
+                  </div>
+                )}
                 <div className="main__content main__content--chat">
                   <Conversation
                     events={events}
@@ -940,7 +977,7 @@ export default function App() {
             track={
               <ExecutionTrackPanel
                 events={events}
-                running={running}
+                running={liveRunning}
                 session={currentSession}
                 progress={sessionProgress}
                 onOpenConclusion={handleOpenConclusion}
@@ -1045,9 +1082,11 @@ function SessionHeader({
             {session.title}
           </h1>
         )}
-        <span className={`session-bar__status ui-status ${sessionStatusClass[session.status] ?? ""}`}>
-          {RUNNING_SESSION_STATUSES.has(session.status) && <span className="session-bar__pulse" />}
-          {sessionStatusText[session.status] ?? session.status}
+        <span className={`session-bar__status ui-status ${sessionStateClass(session)}`}>
+          {RUNNING_SESSION_STATUSES.has(session.status) && !session.stalled && (
+            <span className="session-bar__pulse" />
+          )}
+          {sessionStateLabel(session)}
         </span>
         {skills.length > 0 && (
           <span className="session-bar__tags" title="本会话已调用的技能">

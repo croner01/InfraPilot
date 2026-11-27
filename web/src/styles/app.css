@@ -3866,3 +3866,65 @@ body {
 .ui-agent-block__conclusion {
   margin-top: 12px;
 }
+
+/* ============================================================================
+   停滞会话：状态还是「执行中」但后端已无任务 —— 把原因和出口摆出来
+   ============================================================================ */
+
+.session-bar__stall {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 14px;
+  background: #fff8e6;
+  border-bottom: 1px solid #f0d9a8;
+  color: #8a5a00;
+  font-size: 12.5px;
+  line-height: 1.4;
+}
+.session-bar__stall-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #e0a020;
+  flex: 0 0 7px;
+}
+.session-bar__stall-text {
+  flex: 1;
+  min-width: 0;
+  /* 原因不能被省略号吃掉：这正是「看不到卡在哪」的来源，宁可换行占两行 */
+  white-space: normal;
+  word-break: break-word;
+}
+.session-bar__stall-btn {
+  flex: 0 0 auto;
+  height: 24px;
+  padding: 0 10px;
+  border: 1px solid #e0c07a;
+  border-radius: var(--radius-sm);
+  background: #fff;
+  color: #8a5a00;
+  font-size: 12px;
+  font-family: var(--font-sans);
+  cursor: pointer;
+}
+.session-bar__stall-btn:hover:not(:disabled) {
+  background: #fff2d0;
+}
+.session-bar__stall-btn:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.ui-track__stall-hint {
+  margin-top: 2px;
+  padding: 5px 8px;
+  border-radius: var(--radius-sm);
+  background: #fff8e6;
+  border: 1px solid #f0d9a8;
+  color: #8a5a00;
+  font-size: 11.5px;
+  line-height: 1.5;
+  word-break: break-word;
+}
+

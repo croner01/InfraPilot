@@ -145,8 +145,42 @@ describe('ExecutionTrackPanel', () => {
       />,
     )
     expect(screen.getByText(/无新输出/)).toBeInTheDocument()
-    screen.getByRole('button', { name: '中止' }).click()
+    screen.getByRole('button', { name: '结束会话' }).click()
     expect(aborted).toBe(true)
+  })
+
+  it('explains why the run stalled (no live turn + last event + failure)', () => {
+    const stale = [ev('s1', 'user_message', { message: '排查' }, new Date(Date.now() - 2_400_000).toISOString())]
+    render(
+      <ExecutionTrackPanel
+        events={stale}
+        running
+        session={{
+          ...session,
+          status: 'executing',
+          rootCause: undefined,
+          live: false,
+          idleSeconds: 2380,
+          lastEventType: 'tool_call_result',
+          lastError: '结论生成失败：response_format 不可用',
+        }}
+      />,
+    )
+    expect(screen.getByText(/后端已无活动轮次/)).toBeInTheDocument()
+    expect(screen.getByText(/tool_call_result/)).toBeInTheDocument()
+    expect(screen.getByText(/结论生成失败/)).toBeInTheDocument()
+  })
+
+  it('does not claim a stall when the backend still has a live turn', () => {
+    const stale = [ev('s1', 'user_message', { message: '排查' }, new Date(Date.now() - 120_000).toISOString())]
+    render(
+      <ExecutionTrackPanel
+        events={stale}
+        running
+        session={{ ...session, status: 'executing', rootCause: undefined, live: true, lastEventType: 'tool_call_start' }}
+      />,
+    )
+    expect(screen.getByText(/后端仍在执行/)).toBeInTheDocument()
   })
 
   it('lists the agent plan as a todo list when present', () => {
@@ -171,6 +205,6 @@ describe('ExecutionTrackPanel', () => {
     )
     expect(screen.getByText(/等待人工审批/)).toBeInTheDocument()
     expect(screen.queryByText(/无新输出/)).not.toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: '中止' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: '结束会话' })).not.toBeInTheDocument()
   })
 })

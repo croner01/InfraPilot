@@ -33,3 +33,18 @@ export const RUNNING_SESSION_STATUSES = new Set<SessionStatus>([
   'reflecting',
   'remediating',
 ])
+
+/**
+ * 展示用状态：僵尸会话（stalled）不要再说「执行中」。
+ * 后端 `status` 是业务状态，可能因收尾漏写而停在 executing；`stalled` 才代表真的没在跑。
+ */
+export function sessionStateLabel(session: { status: SessionStatus; stalled?: boolean }): string {
+  if (session.stalled && RUNNING_SESSION_STATUSES.has(session.status)) return '已停滞'
+  return sessionStatusText[session.status] ?? session.status
+}
+
+export function sessionStateClass(session: { status: SessionStatus; stalled?: boolean }): string {
+  if (session.stalled && RUNNING_SESSION_STATUSES.has(session.status)) return 'status--warning'
+  return sessionStatusClass[session.status] ?? ''
+}
+

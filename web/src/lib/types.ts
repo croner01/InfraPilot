@@ -145,6 +145,17 @@ export interface AgentSession {
   activeSkills?: string[];
   /** 会话级执行策略（老会话没有该字段，按默认值处理） */
   policy?: SessionPolicy;
+  /** 后端活体判定：内存里是否真有活动轮次（status 可能因收尾漏写而偏旧） */
+  live?: boolean;
+  /** 最后一条事件的时间与类型（不含内部 checkpoint 事件） */
+  lastEventAt?: string | null;
+  lastEventType?: string | null;
+  /** 距最后一条事件的秒数 */
+  idleSeconds?: number;
+  /** 状态仍算「执行中」、却没有活动任务且长时间无事件 —— 僵尸会话 */
+  stalled?: boolean;
+  /** 最近一次失败原因（如结论生成通道不可用） */
+  lastError?: string | null;
 }
 
 export type HypothesisStatus = 'active' | 'confirmed' | 'ruled_out';

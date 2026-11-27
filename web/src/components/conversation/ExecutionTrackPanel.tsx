@@ -556,7 +556,9 @@ export function ExecutionTrackPanel({
   const stalled = running && !waitingHuman && idleMs > STALL_THRESHOLD_MS
   const activeAfterStart = elapsedMs - idleMs > 1500
 
-  const tone = (status && STATUS_TONE[status]) ?? 'idle'
+  // 停滞时状态条也不能说「执行中」——顶部横幅说已停滞、右栏说执行中，用户只会更懵
+  const statusLabel = stalled && status ? '已停滞' : (status && STATUS_LABEL[status]) ?? '未知状态'
+  const tone = stalled ? 'warn' : (status && STATUS_TONE[status]) ?? 'idle'
   const finished = status === 'concluded' || status === 'closed'
   const writeCount = trace.filter((item) => (item.risk ?? 'readonly') !== 'readonly').length
   const failCount = trace.filter((item) => item.status === 'fail').length
@@ -585,7 +587,7 @@ export function ExecutionTrackPanel({
         <div className="ui-track__status">
           <span className={`ui-track__state ui-track__state--${tone}`}>
             {tone === 'run' && <span className="ui-pulse-dot" />}
-            {(status && STATUS_LABEL[status]) ?? '未知状态'}
+            {statusLabel}
           </span>
           {progress && (
             <span className="ui-track__status-step">
@@ -635,9 +637,21 @@ export function ExecutionTrackPanel({
             </span>
             {stalled && onAbort && (
               <button type="button" className="ui-track__abort" onClick={onAbort} disabled={aborting}>
-                {aborting ? '正在中止…' : '中止'}
+                {aborting ? '正在结束…' : '结束会话'}
               </button>
             )}
+          </div>
+        )}
+
+        {/* 光有「多久没输出」还是不知道卡在哪：补上后端是否有活动轮次、最后事件与失败原因 */}
+        {running && !waitingHuman && stalled && session && (
+          <div className="ui-track__stall-hint">
+            {session.live === false ? '后端已无活动轮次' : '后端仍在执行'}
+            {session.lastEventType ? ` · 最后事件 ${session.lastEventType}` : ''}
+            {session.idleSeconds != null && session.idleSeconds >= 60
+              ? `（${Math.floor(session.idleSeconds / 60)} 分钟前）`
+              : ''}
+            {session.lastError ? ` · ${session.lastError}` : ''}
           </div>
         )}
 
