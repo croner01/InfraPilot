@@ -48,6 +48,7 @@ TimelineEventType = Literal[
     "assistant_delta",
     "context_compressed",
     "evidence_gap_probe",
+    "policy_update",
 ]
 
 AlertSeverity = Literal["p0", "p1", "p2"]
@@ -156,6 +157,25 @@ class Hypothesis(Base):
     updatedAt: str
 
 
+ApprovalMode = Literal["confirm", "auto", "strict"]
+ExecutionScope = Literal["allow", "readonly"]
+
+
+class SessionPolicy(Base):
+    """会话级执行策略：底部三个 pill 的唯一数据源。
+
+    默认值与既有行为一致：变更需人工确认、只读调用自动执行、跟随系统默认模型，
+    因此老会话升级后行为不变。
+    """
+
+    # confirm: medium 及以上逐次确认；auto: medium 自动放行；strict: 连只读也要确认
+    approvalMode: ApprovalMode = "confirm"
+    # allow: 变更类走审批；readonly: 变更类一律拒绝（只读锁定）
+    scope: ExecutionScope = "allow"
+    # 空表示跟随系统设置的默认模型
+    model: Optional[str] = None
+
+
 class AgentSession(Base):
     id: str
     title: str
@@ -175,6 +195,8 @@ class AgentSession(Base):
     maxIterations: int = 20
     activeSkills: list[str] = Field(default_factory=list)
     hypotheses: list[Hypothesis] = Field(default_factory=list)
+    # 老会话的 state_json 没有该字段，默认值保证升级后行为不变
+    policy: SessionPolicy = Field(default_factory=SessionPolicy)
 
 
 class AgentCheckpoint(Base):

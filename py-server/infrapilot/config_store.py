@@ -72,6 +72,55 @@ def get_default_llm_provider() -> Optional[dict[str, Any]]:
     )
 
 
+# 常见 Provider 的模型目录：模型名必须能直接发给网关，猜错只会换来 404，
+# 因此只收录确认可用的名字；未收录的 Provider 回落到它自己的 recommendedModel。
+MODEL_CATALOG: dict[str, list[dict[str, str]]] = {
+    "deepseek": [
+        {"id": "deepseek-v4-flash", "label": "DeepSeek V4 Flash", "hint": "快 · 日常巡检"},
+        {"id": "deepseek-v4-pro", "label": "DeepSeek V4 Pro", "hint": "推理更强 · 复杂根因"},
+    ],
+    "openai": [
+        {"id": "gpt-4o", "label": "GPT-4o", "hint": "通用"},
+        {"id": "gpt-4o-mini", "label": "GPT-4o mini", "hint": "更快更省"},
+    ],
+    "qwen": [
+        {"id": "qwen-max", "label": "Qwen Max", "hint": "通用"},
+        {"id": "qwen-plus", "label": "Qwen Plus", "hint": "更快更省"},
+    ],
+}
+
+
+def list_llm_models() -> list[dict[str, Any]]:
+    """可选模型清单（按 Provider 分组，默认 Provider 排最前）。
+
+    只返回已启用 Provider 的模型：把不可用的模型摆进下拉框，等于给用户挖坑。
+    """
+    groups: list[dict[str, Any]] = []
+    for provider in get_llm_providers():
+        if not provider.get("enabled"):
+            continue
+        models = [dict(m) for m in MODEL_CATALOG.get(provider.get("type") or "", [])]
+        recommended = provider.get("recommendedModel")
+        if recommended and recommended not in {m["id"] for m in models}:
+            models.insert(0, {"id": recommended, "label": recommended, "hint": "Provider 推荐"})
+        if not models:
+            continue
+        groups.append(
+            {
+                "providerId": provider.get("id"),
+                "providerName": provider.get("name") or provider.get("id"),
+                "isDefault": bool(provider.get("isDefault")),
+                "models": models,
+            }
+        )
+    groups.sort(key=lambda g: not g["isDefault"])
+    return groups
+
+
+def known_model_ids() -> set[str]:
+    return {m["id"] for group in list_llm_models() for m in group["models"]}
+
+
 def set_llm_providers(providers: list[dict[str, Any]]) -> None:
     cfg = _load()
     cfg["llmProviders"] = providers

@@ -49,6 +49,26 @@ _STATUS_MESSAGES: dict[str, str] = {
 }
 
 
+_DEFAULT_POLICY: dict[str, Any] = {"approvalMode": "confirm", "scope": "allow", "model": None}
+
+
+def session_policy(session: AgentSession) -> dict[str, Any]:
+    """读取会话策略；老数据缺 policy 字段时回落到默认值。"""
+    policy = getattr(session, "policy", None)
+    if policy is None:
+        return dict(_DEFAULT_POLICY)
+    return {
+        "approvalMode": getattr(policy, "approvalMode", "confirm"),
+        "scope": getattr(policy, "scope", "allow"),
+        "model": getattr(policy, "model", None),
+    }
+
+
+def session_model(session: AgentSession) -> str:
+    """会话选了模型就用它，否则跟随系统设置里的默认模型。"""
+    return session_policy(session)["model"] or llm.reasoning_model()
+
+
 def set_session_status(session_id: str, status: str, message: str | None = None) -> None:
     """更新会话状态并广播 `status` 事件（仅在状态真正变化时）。
 
@@ -581,7 +601,7 @@ async def _conclude_from_existing_evidence(
     session_id: str, session: AgentSession, checkpoint: AgentCheckpoint
 ) -> None:
     try:
-        _model = llm.reasoning_model()
+        _model = session_model(session)
         _t0 = time.time()
         # P2 结构化输出：请求 JSON Schema 约束的结论；不支持该参数的网关会自动回退到正则解析
         structured_rca = os.environ.get("INFRAPILOT_STRUCTURED_RCA", "1") not in ("0", "false", "False", "")
@@ -684,7 +704,7 @@ async def run_agent_step(
             _emit_checkpoint(checkpoint)
 
         available_tools = await recall_available_tools(checkpoint)
-        _model = llm.reasoning_model()
+        _model = session_model(session)
         _t0 = time.time()
         # 流式增量按「时间窗口 + 字节上限」合并后广播，既不丢内容也不刷爆事件总线
         delta = _StreamDeltaCoalescer(
@@ -769,13 +789,23 @@ async def run_agent_step(
                 args = {}
 
             risk = classify_risk(skill, tool, args)
+            policy = session_policy(session)
+            # 只读锁定：变更类调用不经审批直接拒绝（生产巡检安全模式）
+            locked = policy["scope"] == "readonly" and risk.level not in ("readonly", "low")
+            # 严格模式：连只读调用也要人工确认
+            if policy["approvalMode"] == "strict" and not risk.requiresApproval and not locked:
+                risk = risk.model_copy(
+                    update={"requiresApproval": True, "reason": f"会话审批策略=严格，{risk.reason}"}
+                )
             pending = PendingToolCall(
                 id=tc["id"],
                 skill=skill,
                 tool=tool,
                 args=args,
                 risk=risk,
-                diffPreview=render_diff_preview(skill, tool, args) if risk.requiresApproval else None,
+                diffPreview=render_diff_preview(skill, tool, args)
+                if risk.requiresApproval and not locked
+                else None,
                 requiredApprovals=2 if risk.requiresTwoPerson else 1,
             )
 
@@ -786,12 +816,43 @@ async def run_agent_step(
                 {"toolCallId": tc["id"], "skill": skill, "tool": tool, "args": args, "risk": risk.model_dump()},
             )
 
+            if locked:
+                # 拒绝也落库：轨迹里要能看见「想改但被策略挡住」，而不是静默消失
+                blocked = ToolExecutionResult(
+                    success=False,
+                    error=(
+                        "会话处于「只读锁定」：变更类调用一律拒绝。请改用只读技能收集证据，"
+                        "或让用户在输入框下方把执行范围切到「允许变更」。"
+                    ),
+                    durationMs=0,
+                )
+                _record_tool_result(session_id, pending, blocked)
+                checkpoint.history.append(
+                    {
+                        "role": "tool",
+                        "tool_call_id": tc["id"],
+                        "content": format_tool_result(pending.skill, pending.tool, blocked),
+                    }
+                )
+                save_checkpoint(checkpoint)
+                _emit_checkpoint(checkpoint)
+                continue
+
             if risk.requiresApproval:
                 # 审批类调用会中断本轮：先把已排队的只读批次执行并落库，保证历史顺序
                 await flush_readonly_batch()
                 # 会话级白名单：仅 medium 风险、且用户已在本会话显式放行时才自动批准；
                 # 仍走完整审批记录 + argsHash 校验路径，审计可追溯（approvedBy=session-allowlist）。
-                allowlisted = risk.level == "medium" and db.is_allowlisted(session_id, skill, tool)
+                # 「自动放行」策略等价于对本会话所有 medium 调用预先白名单
+                allowlisted = risk.level == "medium" and (
+                    policy["approvalMode"] == "auto" or db.is_allowlisted(session_id, skill, tool)
+                )
+                allowlisted_by = (
+                    "session-auto"
+                    if policy["approvalMode"] == "auto"
+                    and not db.is_allowlisted(session_id, skill, tool)
+                    else "session-allowlist"
+                )
                 approval_id = new_id()
                 args_hash = compute_args_hash(skill, tool, args)
                 pending.approvalId = approval_id
@@ -813,7 +874,7 @@ async def run_agent_step(
                     }
                 )
                 if allowlisted:
-                    db.decide_approval(approval_id, "approved", "session-allowlist")
+                    db.decide_approval(approval_id, "approved", allowlisted_by)
                     emit_event(
                         session_id,
                         "approval_decision",
@@ -821,7 +882,7 @@ async def run_agent_step(
                             "approvalId": approval_id,
                             "toolCallId": tc["id"],
                             "decision": "approved",
-                            "approvedBy": "session-allowlist",
+                            "approvedBy": allowlisted_by,
                             "skill": skill,
                             "tool": tool,
                             "auto": True,

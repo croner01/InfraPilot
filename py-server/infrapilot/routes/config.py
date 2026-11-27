@@ -377,6 +377,12 @@ async def _check_llm_provider(provider: dict[str, Any]) -> bool:
     return True
 
 
+@config_router.get("/llm-models")
+def get_llm_models() -> dict[str, Any]:
+    """底部模型 pill 的下拉数据源：按 Provider 分组 + 每项一句用途说明。"""
+    return {"groups": store.list_llm_models()}
+
+
 # -------------------- MCP Configuration --------------------
 
 

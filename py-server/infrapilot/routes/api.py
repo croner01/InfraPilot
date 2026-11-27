@@ -157,6 +157,42 @@ def add_session_allowlist(
     return {"ok": True, "allowlist": db.list_allowlist(session_id)}
 
 
+@api_router.post("/sessions/{session_id}/policy")
+def update_session_policy(session_id: str, payload: dict[str, Any] = Body(default={})) -> dict[str, Any]:
+    """会话级执行策略：审批力度、变更权限、模型覆盖。
+
+    只允许显式声明的取值：策略是安全边界，写进任意字符串等于把边界交给客户端。
+    """
+    session = sessions.get_session(session_id)
+    if session is None:
+        raise HTTPException(status_code=404, detail="session not found")
+
+    body = payload or {}
+    policy = session.policy.model_copy()
+    if "approvalMode" in body:
+        mode = str(body.get("approvalMode") or "")
+        if mode not in ("confirm", "auto", "strict"):
+            raise HTTPException(status_code=400, detail="approvalMode 只能是 confirm / auto / strict")
+        policy.approvalMode = mode  # type: ignore[assignment]
+    if "scope" in body:
+        scope = str(body.get("scope") or "")
+        if scope not in ("allow", "readonly"):
+            raise HTTPException(status_code=400, detail="scope 只能是 allow / readonly")
+        policy.scope = scope  # type: ignore[assignment]
+    if "model" in body:
+        from .. import config_store
+
+        model = str(body.get("model") or "").strip() or None
+        if model and model not in config_store.known_model_ids():
+            raise HTTPException(status_code=400, detail=f"未在已启用 Provider 中找到模型 {model}")
+        policy.model = model
+
+    sessions.update_session(session_id, lambda s: setattr(s, "policy", policy))
+    sessions.emit_event(session_id, "policy_update", policy.model_dump())
+    current = sessions.get_session(session_id)
+    return {"ok": True, "policy": policy.model_dump(), "session": current.model_dump() if current else None}
+
+
 @api_router.delete("/sessions/{session_id}/allowlist/{skill}/{tool}")
 def remove_session_allowlist(session_id: str, skill: str, tool: str) -> dict[str, Any]:
     db.delete_allowlist(session_id, skill, tool)
