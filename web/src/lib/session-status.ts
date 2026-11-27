@@ -48,3 +48,14 @@ export function sessionStateClass(session: { status: SessionStatus; stalled?: bo
   return sessionStatusClass[session.status] ?? ''
 }
 
+
+/**
+ * 会话 ID 的短标签：后端 ID 是完整 UUID（36 字符），顶栏空间有限，
+ * 只展示前 8 位（足以在会话列表里区分），完整值由 title / aria-label 提供。
+ */
+export function sessionIdLabel(id: string | null | undefined, length = 8): string {
+  const raw = (id ?? '').trim()
+  if (!raw) return '#—'
+  const size = Math.max(1, Math.trunc(length))
+  return `#${raw.slice(0, size)}`
+}

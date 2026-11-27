@@ -57,9 +57,11 @@ import { mergeTimeline } from "./lib/timeline.js";
 import { pickApprovalTarget } from "./lib/approval-target.js";
 import {
   RUNNING_SESSION_STATUSES,
+  sessionIdLabel,
   sessionStateClass,
   sessionStateLabel,
 } from "./lib/session-status.js";
+import { copyText } from "./lib/clipboard.js";
 
 const UI_STATE_KEY = "infrapilot.uiState";
 
@@ -1026,7 +1028,8 @@ function SessionHeader({
 }) {
   const [editing, setEditing] = useState(false);
   const [title, setTitle] = useState(session.title);
-  const [copied, setCopied] = useState(false);
+  const [copyState, setCopyState] = useState<"idle" | "copied" | "failed">("idle");
+  const copyTimer = useRef<number | undefined>(undefined);
   const [usage, setUsage] = useState<{ totalTokens: number; cost: number } | null>(null);
 
   useEffect(() => {
@@ -1039,11 +1042,13 @@ function SessionHeader({
     };
   }, [session.id]);
 
-  const copyId = () => {
-    navigator.clipboard?.writeText(session.id).then(() => {
-      setCopied(true);
-      setTimeout(() => setCopied(false), 1500);
-    }).catch(() => {});
+  useEffect(() => () => window.clearTimeout(copyTimer.current), []);
+
+  const copyId = async () => {
+    const ok = await copyText(session.id);
+    setCopyState(ok ? "copied" : "failed");
+    window.clearTimeout(copyTimer.current);
+    copyTimer.current = window.setTimeout(() => setCopyState("idle"), 1600);
   };
 
   const skills = Array.from(new Set(session.executedToolCalls.map((call) => call.skill).filter(Boolean)));
@@ -1132,8 +1137,14 @@ function SessionHeader({
         >
           {rightPanelOpen ? "跟踪 \u25b8" : "跟踪 \u25c2"}
         </button>
-        <button type="button" className="session-bar__btn" onClick={copyId} title={`复制会话 ID：${session.id}`}>
-          {copied ? "已复制" : "#ID"}
+        <button
+          type="button"
+          className={`session-bar__btn session-bar__btn--id${copyState === "failed" ? " session-bar__btn--failed" : ""}`}
+          onClick={copyId}
+          title={`复制会话 ID：${session.id}`}
+          aria-label={`会话 ID ${session.id}（点击复制）`}
+        >
+          {copyState === "copied" ? "已复制" : copyState === "failed" ? "复制失败" : sessionIdLabel(session.id)}
         </button>
         <button
           type="button"

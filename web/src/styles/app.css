@@ -521,6 +521,27 @@ body {
   background: var(--accent-danger-light);
 }
 
+/* 会话 ID 按钮：固定轨道宽度，避免「已复制 / 复制失败」文案变化把标题挤动 */
+.session-bar__btn--id {
+  width: 88px;
+  padding: 0 6px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.01em;
+  color: var(--text-3, var(--text-muted));
+}
+
+.session-bar__btn--id:hover {
+  color: var(--text-primary);
+}
+
+.session-bar__btn--failed {
+  color: var(--accent-danger);
+  border-color: var(--accent-danger);
+}
+
 /* 空间不足时按重要性逐级收起：摘要 → 技能标签 → 统计（必须放在基础规则之后，
    @container 不提升优先级，靠层叠顺序生效）。标题始终保留可读宽度。 */
 @container chat-col (max-width: 960px) {
@@ -541,9 +562,9 @@ body {
   }
 }
 
-/* 极窄（三栏全开的小屏）：连 #ID 也收起，优先保住标题与「跟踪」开关 */
+/* 极窄（三栏全开的小屏）：收起会话 ID，优先保住标题与「跟踪」开关 */
 @container chat-col (max-width: 620px) {
-  .session-bar__actions .session-bar__btn:not(:first-child):not(:last-child) {
+  .session-bar__btn--id {
     display: none;
   }
 }
