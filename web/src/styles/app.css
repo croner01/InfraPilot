@@ -3759,3 +3759,110 @@ body {
   color: var(--accent-danger);
   font-weight: 600;
 }
+
+
+/* ============================================================================
+   底部选项 pill：单选行（审批策略 / 执行范围 / 模型）
+   以前这三个 pill 只是说明文案，现在是真开关，所以需要「整行可点 + 选中态」
+   ========================================================================== */
+
+.composer__option {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  width: 100%;
+  padding: 6px 8px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  font-family: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: background 0.12s ease, border-color 0.12s ease;
+}
+
+.composer__option:hover {
+  background: var(--bg-hover);
+}
+
+.composer__option--active {
+  border-color: var(--accent-primary);
+  background: var(--accent-primary-light);
+}
+
+.composer__option-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.composer__option-check {
+  margin-left: auto;
+  font-size: 11px;
+  color: var(--accent-primary);
+}
+
+.composer__option-hint {
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--text-muted);
+}
+
+/* 模型清单可能比策略长：限高滚动，不顶穿输入框 */
+.composer__pop--models {
+  width: 272px;
+  max-height: 344px;
+  overflow-y: auto;
+}
+
+.composer__pop-group {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.composer__pop-group + .composer__pop-group {
+  margin-top: 2px;
+  padding-top: 6px;
+  border-top: 1px solid var(--border-color);
+}
+
+.composer__pop-group-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 4px;
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.composer__pop-badge {
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--accent-primary-light);
+  color: var(--accent-primary);
+  font-size: 10px;
+}
+
+.composer__pop-foot {
+  padding: 4px 4px 0;
+  border: none;
+  background: transparent;
+  font-family: inherit;
+  font-size: 11px;
+  color: var(--accent-primary);
+  text-align: left;
+  cursor: pointer;
+}
+
+.composer__pop-foot:hover {
+  text-decoration: underline;
+}
+
+/* 结论卡移到过程之后：与上方摘要拉开一点距离，读起来是「一段收尾」 */
+.ui-agent-block__conclusion {
+  margin-top: 12px;
+}

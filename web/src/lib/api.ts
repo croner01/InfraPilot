@@ -2,7 +2,7 @@
 // API Client — 前端统一封装，带错误提示回调
 // ============================================================================
 
-import type { AgentSession, TimelineEvent, Alert, LogEntry, ServiceHealth } from "./types.js";
+import type { AgentSession, SessionPolicy, TimelineEvent, Alert, LogEntry, ServiceHealth } from "./types.js";
 
 // 默认走同源 /api，由 vite dev proxy 或 nginx 反代到后端；
 // 跨域部署时可显式设置 VITE_API_HOST 覆盖。
@@ -1168,6 +1168,28 @@ export function addSessionAllowlist(sessionId: string, skill: string, tool: stri
   return request<{ ok: boolean; allowlist: SessionAllowEntry[] }>(
     `/sessions/${encodeURIComponent(sessionId)}/allowlist`,
     { method: "POST", body: JSON.stringify({ skill, tool }) },
+    onError,
+  );
+}
+
+export type LlmModelOption = { id: string; label: string; hint?: string };
+export type LlmModelGroup = {
+  providerId: string;
+  providerName: string;
+  isDefault?: boolean;
+  models: LlmModelOption[];
+};
+
+/** 可选模型清单（只含已启用 Provider）：底部模型 pill 的下拉数据源 */
+export function fetchLlmModels(onError?: OnError) {
+  return request<{ groups: LlmModelGroup[] }>("/config/llm-models", undefined, onError);
+}
+
+/** 会话级执行策略：审批力度 / 变更权限 / 模型覆盖 */
+export function updateSessionPolicy(sessionId: string, patch: Partial<SessionPolicy>, onError?: OnError) {
+  return request<{ ok: boolean; policy: SessionPolicy; session: AgentSession }>(
+    `/sessions/${encodeURIComponent(sessionId)}/policy`,
+    { method: "POST", body: JSON.stringify(patch) },
     onError,
   );
 }

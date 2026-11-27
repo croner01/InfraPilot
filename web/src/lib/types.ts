@@ -112,6 +112,17 @@ export type SessionStatus =
   | "remediating"
   | "closed";
 
+export type ApprovalMode = 'confirm' | 'auto' | 'strict';
+export type ExecutionScope = 'allow' | 'readonly';
+
+/** 会话级执行策略：审批力度 / 变更权限 / 模型覆盖（底部三个 pill 的数据源） */
+export interface SessionPolicy {
+  approvalMode: ApprovalMode;
+  scope: ExecutionScope;
+  /** null / undefined 表示跟随系统设置的默认模型 */
+  model?: string | null;
+}
+
 export interface AgentSession {
   id: string;
   title: string;
@@ -132,6 +143,8 @@ export interface AgentSession {
   hypotheses?: Hypothesis[];
   /** 本轮激活的技能（后端 AgentSession.activeSkills） */
   activeSkills?: string[];
+  /** 会话级执行策略（老会话没有该字段，按默认值处理） */
+  policy?: SessionPolicy;
 }
 
 export type HypothesisStatus = 'active' | 'confirmed' | 'ruled_out';

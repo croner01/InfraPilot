@@ -7,7 +7,8 @@ import {
   removeSessionAllowlist,
   fetchSessionEvents,
   fetchSessionUsage,
-  fetchLlmProviders,
+  fetchLlmModels,
+  updateSessionPolicy,
   getSession,
   listSessions,
   sendMessage,
@@ -24,7 +25,7 @@ import {
   decideApproval,
   wsUrl,
 } from "./lib/api.js";
-import type { OnError, SessionAllowEntry } from "./lib/api.js";
+import type { LlmModelGroup, OnError, SessionAllowEntry } from "./lib/api.js";
 import { ArtifactsPanel, AuditPanel, CapabilitiesPanel, MetricsPanel, PlanPanel, RemediationPanel } from "./components/panels/SessionPanels.js";
 import { AppGallery, type AppTemplate } from "./components/AppGallery.js";
 import { JumpToLatest } from "./components/conversation/JumpToLatest.js";
@@ -35,13 +36,14 @@ import { SettingsPage } from "./components/SettingsPage.js";
 import { SkillsPage } from "./components/SkillsPage.js";
 import { DataSourcesPage } from "./components/DataSourcesPage.js";
 import { UsagePage } from "./components/UsagePage.js";
-import type { AgentSession, TimelineEvent, Alert, ServiceHealth } from "./lib/types.js";
+import type { AgentSession, SessionPolicy, TimelineEvent, Alert, ServiceHealth } from "./lib/types.js";
 import "./styles/app.css";
 import { TopBar } from "./components/console/TopBar.js";
 import { SideNav } from "./components/console/SideNav.js";
 import { SessionColumn } from "./components/console/SessionColumn.js";
 import { Workspace } from "./components/console/Workspace.js";
 import { RightPanel, defaultPanelForStatus, type PanelTab } from "./components/console/RightPanel.js";
+import { ComposerOptions } from "./components/console/ComposerOptions.js";
 import { ConclusionCard } from "./components/conclusion/ConclusionCard.js";
 import { EvidenceList } from "./components/panels/EvidenceList.js";
 import { AlertCenter } from "./components/alerts/AlertCenter.js";
@@ -78,6 +80,8 @@ function loadUiState(): PersistedUiState {
     return {};
   }
 }
+
+const DEFAULT_SESSION_POLICY: SessionPolicy = { approvalMode: "confirm", scope: "allow", model: null };
 
 function classNames(...arr: (string | false | undefined)[]) {
   return arr.filter(Boolean).join(" ");
@@ -421,8 +425,10 @@ export default function App() {
   /** 「始终允许」：会话级免审批白名单（仅 medium 风险，写入后端并全程审计）。 */
   const [sessionAllowlist, setSessionAllowlist] = useState<Set<string>>(new Set());
   const [allowEntries, setAllowEntries] = useState<SessionAllowEntry[]>([]);
-  const [openPill, setOpenPill] = useState<"approval" | "readonly" | null>(null);
-  const [llmModel, setLlmModel] = useState("deepseek-v4-flash");
+  // 底部三个 pill 的真状态：策略以服务端为准（会话级的），模型清单来自 Provider 配置
+  const [policy, setPolicy] = useState<SessionPolicy>(DEFAULT_SESSION_POLICY);
+  const [modelGroups, setModelGroups] = useState<LlmModelGroup[]>([]);
+  const [defaultModel, setDefaultModel] = useState("deepseek-v4-flash");
 
   const applyAllowlist = useCallback((entries: SessionAllowEntry[]) => {
     setAllowEntries(entries);
@@ -439,22 +445,62 @@ export default function App() {
     });
   }, [currentId, applyAllowlist]);
 
-  // 底部模型 pill：展示系统设置中默认 Provider 的模型，保持与配置同源
+  // 可选模型清单：只含已启用 Provider，默认 Provider 排最前
   useEffect(() => {
-    fetchLlmProviders().then((res) => {
-      const provider =
-        res?.providers.find((p) => p.enabled && p.isDefault) ?? res?.providers.find((p) => p.enabled);
-      if (provider?.recommendedModel) setLlmModel(provider.recommendedModel);
+    void fetchLlmModels().then((res) => {
+      if (!res) return;
+      setModelGroups(res.groups);
+      const preferred = (res.groups.find((g) => g.isDefault) ?? res.groups[0])?.models[0]?.id;
+      if (preferred) setDefaultModel(preferred);
     });
   }, []);
 
-  // 点击空白处收起底部选项弹层
+  // 切换会话时同步服务端策略，避免把上一条会话的模型 / 审批力度带过去
   useEffect(() => {
-    if (!openPill) return;
-    const close = () => setOpenPill(null);
-    document.addEventListener("pointerdown", close);
-    return () => document.removeEventListener("pointerdown", close);
-  }, [openPill]);
+    setPolicy({
+      approvalMode: currentSession?.policy?.approvalMode ?? "confirm",
+      scope: currentSession?.policy?.scope ?? "allow",
+      model: currentSession?.policy?.model ?? null,
+    });
+  }, [
+    currentSession?.id,
+    currentSession?.policy?.approvalMode,
+    currentSession?.policy?.scope,
+    currentSession?.policy?.model,
+  ]);
+
+  /** 策略变更：先乐观更新 pill，服务端拒绝（或离线）则回滚，不留下「看起来生效」的假象。 */
+  const handlePolicyChange = async (patch: Partial<SessionPolicy>) => {
+    const previous = policy;
+    setPolicy({ ...policy, ...patch });
+    if (!currentId) return;
+    const res = await updateSessionPolicy(currentId, patch, (err) => notify(err.message));
+    if (!res) {
+      setPolicy(previous);
+      return;
+    }
+    setPolicy(res.policy);
+    setSessions((prev) => prev.map((s) => (s.id === res.session.id ? res.session : s)));
+    if (patch.approvalMode) {
+      notify(
+        patch.approvalMode === "auto"
+          ? "已切换为自动放行：medium 风险变更不再逐条打断（high / critical 仍需确认）"
+          : patch.approvalMode === "strict"
+            ? "已切换为严格模式：连只读调用也需要你确认"
+            : "已切换为需确认：变更类调用逐条人工审批",
+        "success",
+      );
+    } else if (patch.scope) {
+      notify(
+        patch.scope === "readonly"
+          ? "已锁定只读：Agent 仍会采集证据，但一切变更类调用都会被拒绝"
+          : "已允许变更：变更类调用按当前审批策略处理",
+        "success",
+      );
+    } else if (patch.model !== undefined) {
+      notify(patch.model ? `本会话模型已切换为 ${patch.model}` : "已恢复跟随系统默认模型", "success");
+    }
+  };
 
   const handleAlwaysAllow = async (skill: string, tool: string) => {
     if (!currentId) return;
@@ -815,103 +861,18 @@ export default function App() {
                         </button>
                       )}
                     </div>
-                    <div className="composer__opts">
-                      <span className="composer__pill-wrap">
-                        <button
-                          type="button"
-                          className={classNames("composer__pill", openPill === "approval" && "composer__pill--open")}
-                          aria-expanded={openPill === "approval"}
-                          title="查看审批策略与本会话已放行的技能"
-                          onPointerDown={(e) => e.stopPropagation()}
-                          onClick={() => setOpenPill(openPill === "approval" ? null : "approval")}
-                        >
-                          <span className="composer__dot" style={{ background: "var(--warn)" }} />
-                          审批 · 需确认
-                          <span className="composer__caret">▾</span>
-                        </button>
-                        {openPill === "approval" && (
-                          <div className="composer__pop" role="dialog" onPointerDown={(e) => e.stopPropagation()}>
-                            <div className="composer__pop-title">审批策略</div>
-                            <p className="composer__pop-note">
-                              medium 及以上风险的变更操作必须人工确认，经 Command Gateway 校验审批哈希后执行。
-                            </p>
-                            <div className="composer__pop-title">
-                              本会话已放行（{allowEntries.length}）
-                            </div>
-                            {allowEntries.length === 0 ? (
-                              <p className="composer__pop-empty">
-                                暂无免审批技能。审批卡中点击「始终允许」可将该技能加入本会话白名单。
-                              </p>
-                            ) : (
-                              <ul className="composer__pop-list">
-                                {allowEntries.map((entry) => (
-                                  <li key={`${entry.skill}.${entry.tool}`}>
-                                    <code>
-                                      {entry.skill}.{entry.tool}
-                                    </code>
-                                    <button
-                                      type="button"
-                                      onClick={() => void handleRemoveAllow(entry.skill, entry.tool)}
-                                      title="移出本会话白名单"
-                                    >
-                                      移除
-                                    </button>
-                                  </li>
-                                ))}
-                              </ul>
-                            )}
-                          </div>
-                        )}
-                      </span>
-                      <span className="composer__pill-wrap">
-                        <button
-                          type="button"
-                          className={classNames("composer__pill", openPill === "readonly" && "composer__pill--open")}
-                          aria-expanded={openPill === "readonly"}
-                          title="查看执行策略"
-                          onPointerDown={(e) => e.stopPropagation()}
-                          onClick={() => setOpenPill(openPill === "readonly" ? null : "readonly")}
-                        >
-                          <span className="composer__dot" style={{ background: "var(--success)" }} />
-                          只读 · 自动
-                          <span className="composer__caret">▾</span>
-                        </button>
-                        {openPill === "readonly" && (
-                          <div className="composer__pop" role="dialog" onPointerDown={(e) => e.stopPropagation()}>
-                            <div className="composer__pop-title">执行策略</div>
-                            <ul className="composer__pop-policy">
-                              <li>
-                                <b>只读</b> 查询类技能自动执行，不打断诊断节奏
-                              </li>
-                              <li>
-                                <b>变更</b> medium 及以上风险需人工审批，可在审批卡选择「始终允许」
-                              </li>
-                              <li>
-                                <b>审计</b> 每次调用经网关落库，含审批哈希与脱敏输出
-                              </li>
-                            </ul>
-                          </div>
-                        )}
-                      </span>
-                      <span className="composer__pill-wrap">
-                        <button
-                          type="button"
-                          className="composer__pill"
-                          title="前往系统设置 · 模型配置"
-                          onClick={() => {
-                            setOpenPill(null);
-                            setSettingsSection("llm-providers");
-                            setCurrentView("settings");
-                          }}
-                        >
-                          <span className="composer__dot" style={{ background: "var(--accent-primary)" }} />
-                          {llmModel}
-                          <span className="composer__caret">▸</span>
-                        </button>
-                      </span>
-                      <span className="composer__spacer" />
-                      <span className="composer__hint">Enter 发送 · Shift+Enter 换行</span>
-                    </div>
+                    <ComposerOptions
+                      policy={policy}
+                      modelGroups={modelGroups}
+                      defaultModel={defaultModel}
+                      allowEntries={allowEntries}
+                      onPolicyChange={handlePolicyChange}
+                      onRemoveAllow={handleRemoveAllow}
+                      onOpenModelSettings={() => {
+                        setSettingsSection("llm-providers");
+                        setCurrentView("settings");
+                      }}
+                    />
                 </div>
               </>
             ) : (

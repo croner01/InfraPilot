@@ -24,6 +24,8 @@ const SKIP_TYPES = new Set([
   'plan_update',
   'status',
   'session_created',
+  // 策略切换有自己的 pill，不在正文里再拉一条卡片
+  'policy_update',
 ])
 
 export interface ConversationProgress {
@@ -40,7 +42,7 @@ interface ConversationProps {
   statusMessage?: string
   progress?: ConversationProgress | null
   /**
-   * 结论卡：渲染在最后一条用户消息之后、过程之前。
+   * 结论卡：渲染在过程之后（分析结尾）—— 先看证据链、再看结论，符合排查时的阅读顺序。
    * 正文只在这一次给全文，过程与右栏都降级成摘要或跳转。
    */
   conclusion?: ReactNode
@@ -61,6 +63,8 @@ type Entry =
   | { kind: 'process'; key: string; item: ProcessItem }
   | { kind: 'evidence'; key: string; label: string }
   | { kind: 'special'; key: string; node: ReactNode }
+  /** 结论卡占位：渲染到「分析结论」正文原来的位置（而不是整块的末尾） */
+  | { kind: 'conclusion'; key: string }
 
 interface Block {
   key: string
@@ -124,11 +128,17 @@ export function Conversation({
                     <div className="ui-agent-block__time">{blockTimeLabel(block, events)}</div>
                   </div>
                 </div>
-                {showConclusion && <div className="ui-agent-block__conclusion">{conclusion}</div>}
                 {running && progress && (
                   <ProgressLine label={`第 ${progress.step} 步 · ${progress.label}`} percent={progress.percent} />
                 )}
-                {renderEntries(block.entries, isThinkOpen, toggleThink, hasConclusion, onEvidenceClick)}
+                {renderEntries(
+                  block.entries,
+                  isThinkOpen,
+                  toggleThink,
+                  hasConclusion,
+                  onEvidenceClick,
+                  showConclusion ? conclusion : null,
+                )}
               </div>
             </Fragment>
           )
@@ -270,7 +280,8 @@ function isRoutineCall(item: ProcessItem): boolean {
 /**
  * 渲染块内条目。
  * 常规只读调用与证据先汇总成一条「过程摘要」，默认收起；失败 / 变更类调用单独渲染并默认展开。
- * 有根因结论卡时，最终的 assistant_message（同一份结论全文）不再重复展示。
+ * 有根因结论卡时，最终的 assistant_message（同一份结论全文）不再重复展示，
+ * 由结论卡占住它的位置：先读过程与证据，最后落到根因，而不是把结论甩在开头。
  */
 function renderEntries(
   entries: Entry[],
@@ -278,10 +289,19 @@ function renderEntries(
   onToggleThink: (item: ProcessItem) => void,
   hasConclusion: boolean,
   onEvidenceClick?: (evidenceId?: string) => void,
+  conclusion?: ReactNode,
 ): ReactNode[] {
   const routine: ProcessItem[] = []
   const evidence: DigestEvidence[] = []
   const rest: Entry[] = []
+
+  /** 结论卡落位：同一轮里多次出现「分析结论」时只保留最后一个，避免结论重复。 */
+  const placeConclusion = (key: string) => {
+    for (let i = rest.length - 1; i >= 0; i -= 1) {
+      if (rest[i].kind === 'conclusion') rest.splice(i, 1)
+    }
+    rest.push({ kind: 'conclusion', key: `conclusion-${key}` })
+  };
 
   for (const entry of entries) {
     if (entry.kind === 'evidence') {
@@ -290,13 +310,23 @@ function renderEntries(
     }
     if (entry.kind === 'process') {
       const item = entry.item
-      if (item.icon === 'think' && item.thinkKind === 'answer' && hasConclusion) continue
+      if (item.icon === 'think' && item.thinkKind === 'answer' && hasConclusion) {
+        if (conclusion) placeConclusion(entry.key)
+        continue
+      }
       if (isRoutineCall(item)) {
         routine.push(item)
         continue
       }
     }
     rest.push(entry)
+  }
+
+  if (conclusion && !rest.some((entry) => entry.kind === 'conclusion')) {
+    // 结构化结论没有对应的正文条目：落到块尾，但要排在「会话结束」这类终态标记之前
+    let at = rest.length
+    while (at > 0 && rest[at - 1].kind === 'special') at -= 1
+    rest.splice(at, 0, { kind: 'conclusion', key: 'conclusion-end' })
   }
 
   const out: ReactNode[] = []
@@ -312,6 +342,14 @@ function renderEntries(
   }
 
   for (const entry of rest) {
+    if (entry.kind === 'conclusion') {
+      out.push(
+        <div className="ui-agent-block__conclusion" key={entry.key}>
+          {conclusion}
+        </div>,
+      )
+      continue
+    }
     if (entry.kind === 'special') {
       out.push(entry.node)
       continue

@@ -32,3 +32,36 @@
 - 轨迹、证据、结论互相跳转并高亮。
 - 整份修复方案一次审批（计划门）、结论导出工单。
 - 正文渲染 memo 化与长会话虚拟滚动。
+
+## 2026-11-27 修订：结论回到分析结尾 + 三个选项 pill 变成真开关
+
+### 1. 结论卡位置（覆盖上文第 2 条「结论前置」）
+
+上文把结论卡提到最上面，实测阅读动线是「先看答案、再往下翻证据」，和排查时的
+「先看证据、再落到根因」相反。现在结论卡**顶替**原来「分析结论」正文的位置：
+
+- 有 RCA 正文条目时：`renderEntries` 用 `conclusion` 占位替换该条，顺序变成「过程摘要 → 结论 → 会话结束」
+- 只有结构化结论（没有 assistant_message）时：落到块尾，但排在 `done` 这类终态标记之前
+- 同一轮出现多次结论正文时只保留最后一张卡，避免重复
+
+结论的「唯一性」不变：正文只给一次全文，右栏仍只保留入口与计数。
+
+### 2. 底部三个 pill：从「说明文案」到「真开关」
+
+此前三个 pill 只有 hover 说明，点了不改变任何行为。现在：
+
+| pill | 取值 | 后端行为 |
+| --- | --- | --- |
+| 审批 · 需确认 | `confirm` / `auto` / `strict` | `auto`：medium 自动批准（审计记 `approvedBy=session-auto`），high / critical 仍要人工；`strict`：连只读调用也进审批 |
+| 允许变更 | `allow` / `readonly` | `readonly`：变更类调用直接拒绝，写回失败结果并落库（轨迹可见），不占审批队列 |
+| 模型 | 已启用 Provider 的模型 | 覆盖本轮 agent 与结论生成的 `model`；为空则跟随系统默认 |
+
+实现位置：
+
+- 数据：`AgentSession.policy`（落 `state_json`，老会话缺字段按默认值处理，升级前后行为一致）
+- 接口：`POST /api/sessions/{id}/policy`、`GET /api/config/llm-models`
+- 执行：`runner.session_policy()` / `runner.session_model()`，在工具分派前判定锁定与严格审批
+- 前端：`components/console/ComposerOptions.tsx`（乐观更新，失败回滚并提示）
+
+验证：`tests/test_session_policy.py` 10 条（策略落库、取值校验、只读锁定、严格审批、自动放行、模型覆盖）、
+`ComposerOptions.test.tsx` 6 条；Playwright 实测三个 pill 均可打开、可切换，刷新后状态保持。
