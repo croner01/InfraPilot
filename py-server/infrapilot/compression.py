@@ -17,6 +17,7 @@ import os
 from typing import Any, Optional
 
 from . import sessions, structured
+from .util import describe_tool_args
 
 # 实测长链路会话（10 轮）单轮 prompt 已涨到 4.9 万 token，而 6 万阈值在到达前就已因上下文膨胀
 # 明显变慢（单轮 LLM 等待 28s）。提前在 ~2.8 万 token 触发压缩，用一次摘要调用换后续每轮更小的 prompt。
@@ -80,6 +81,24 @@ def _render_for_summary(messages: list[dict[str, Any]]) -> str:
         lines.append(f"### {role}\n{text[:2000]}")
     blob = "\n\n".join(lines)
     return blob[:_MAX_SUMMARY_INPUT_CHARS]
+
+
+def _executed_queries(messages: list[dict[str, Any]], limit: int = 20) -> list[str]:
+    """从 assistant 的 tool_calls 里抽出「已查过什么」——压缩后仍要能阻止同参数重查。"""
+    out: list[str] = []
+    for m in messages:
+        for call in m.get("tool_calls") or []:
+            fn = call.get("function") or {}
+            name = fn.get("name")
+            if not name:
+                continue
+            try:
+                args = json.loads(fn.get("arguments") or "{}")
+            except (TypeError, ValueError):
+                args = {}
+            digest = describe_tool_args(args, limit=60)
+            out.append(f"{name}({digest})" if digest else str(name))
+    return out[-limit:]
 
 
 def deterministic_summary(messages: list[dict[str, Any]]) -> dict[str, Any]:
@@ -152,6 +171,11 @@ async def maybe_compress(
     if questions:
         lines.append("## 待解决问题")
         lines.extend(f"- {q}" for q in questions)
+    executed = _executed_queries(older)
+    if executed:
+        # 模型最容易在压缩后「忘记查过」而重跑同一 PromQL，这里把清单决定性地写回上下文
+        lines.append("## 已执行的查询（参数相同不要重跑）")
+        lines.extend(f"- {x}" for x in executed)
     compressed_message = {"role": "system", "content": "\n".join(lines)}
 
     checkpoint.history = [*head, compressed_message, *recent]

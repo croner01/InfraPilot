@@ -35,6 +35,23 @@ _active_turns: dict[str, set[asyncio.Task]] = {}
 _cancel_requested: set[str] = set()
 
 
+# session_id -> 轮次互斥锁：并发跑两份 checkpoint 会把同一批工具调用执行两次，
+# 并且互相覆盖状态/证据。后到的轮次（引导语、重复提交、审批恢复）排队，前一轮结束后再跑。
+_turn_locks: dict[str, asyncio.Lock] = {}
+
+
+def turn_lock(session_id: str) -> asyncio.Lock:
+    lock = _turn_locks.get(session_id)
+    if lock is None:
+        lock = asyncio.Lock()
+        _turn_locks[session_id] = lock
+    return lock
+
+
+def has_active_turn(session_id: str) -> bool:
+    return bool(_active_turns.get(session_id))
+
+
 def begin_turn(session_id: str) -> None:
     """登记当前 asyncio 任务为本会话的活动轮次。"""
     task = asyncio.current_task()

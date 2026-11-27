@@ -76,6 +76,8 @@ class ToolExecutionResult(Base):
     durationMs: int = 0
     dryRun: Optional[bool] = None
     redacted: Optional[bool] = None
+    # True = 本次没有真正连后端，复用了本会话缓存/同批首个结果（前端与审计据此区分实查与复用）
+    cached: Optional[bool] = None
 
 
 class RiskDecision(Base):

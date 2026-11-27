@@ -43,6 +43,7 @@ CREATE TABLE IF NOT EXISTS audit_log (
   approval_id TEXT,
   approved_by TEXT,
   success INTEGER NOT NULL,
+  cache_hit INTEGER NOT NULL DEFAULT 0,
   result_summary TEXT,
   started_at TEXT NOT NULL,
   finished_at TEXT NOT NULL
@@ -272,6 +273,8 @@ def init_db() -> None:
         # P0 认证与多租户：user_id 贯穿三张核心表（Node 版尚未落地，Python 版先行）
         _add_column_if_missing("sessions", "user_id", "TEXT")
         _add_column_if_missing("audit_log", "user_id", "TEXT")
+        # 只读结果复用：1 表示这次没有真实请求后端，方便排查「同一查询重复出现」
+        _add_column_if_missing("audit_log", "cache_hit", "INTEGER NOT NULL DEFAULT 0")
         _add_column_if_missing("approvals", "user_id", "TEXT")
         # 双人审批：required_approvals=2 时需两名不同审批人各自批准才放行
         _add_column_if_missing("approvals", "required_approvals", "INTEGER NOT NULL DEFAULT 1")
@@ -406,8 +409,8 @@ def insert_audit(row: dict[str, Any]) -> None:
     execute(
         """INSERT INTO audit_log
            (id, session_id, caller_agent, skill, tool, args, risk_level, approval_id, approved_by,
-            success, result_summary, started_at, finished_at)
-           VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+            success, cache_hit, result_summary, started_at, finished_at)
+           VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
         (
             row["id"],
             row["sessionId"],
@@ -419,6 +422,7 @@ def insert_audit(row: dict[str, Any]) -> None:
             row.get("approvalId"),
             row.get("approvedBy"),
             1 if row["success"] else 0,
+            1 if row.get("cacheHit") else 0,
             row.get("resultSummary"),
             row["startedAt"],
             row["finishedAt"],

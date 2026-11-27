@@ -9,7 +9,7 @@ import re
 import time
 from typing import Any, Optional
 
-from . import compression, db, knowledge, llm, memory, registry, skill_packages, structured, usage
+from . import compression, db, knowledge, llm, memory, registry, skill_packages, structured, tool_cache, usage
 from .checkpoint import load_checkpoint, save_checkpoint
 from .gateway import execute_tool_call
 from .args_hash import compute_args_hash
@@ -30,7 +30,7 @@ from .tool_summary import summarize_evidence
 from .policy import ALL_TOOLS, classify_risk, render_diff_preview
 from .prompts import build_skill_context, build_system_prompt
 from .sessions import check_cancelled, emit_event, emit_event_live, get_session, update_session
-from .util import new_id, now_iso
+from .util import describe_tool_args, new_id, now_iso
 
 
 # 流式思考增量合并参数：距上次广播 >=0.12s 或累计 >=200 字符即发送一次
@@ -271,6 +271,7 @@ def evidence_gap_probe(session: AgentSession, checkpoint: AgentCheckpoint, max_i
     else:
         gap_head = f"你的结论置信度为 {confidence:g}（低于 {threshold:g}）"
     returned = checkpoint.iteration
+    already = executed_query_digest(session, limit=12)
     tool_names = sorted({f"{c.skill}.{c.tool}" for c in session.executedToolCalls})
     return (
         f"{_EVIDENCE_GAP_MARKER} {gap_head}，说明还有未闭环的证据。请只做一轮收口，不要重复原结论：\n"
@@ -279,9 +280,34 @@ def evidence_gap_probe(session: AgentSession, checkpoint: AgentCheckpoint, max_i
         "（例如 Deployment 探针定义、Pod lastState/退出码、事件时间线、重启前后的日志片段）；\n"
         f"3. 已调用过的工具（共 {returned} 轮 / {len(tool_names)} 类）："
         f"{', '.join(tool_names) if tool_names else '无'} —— 相同参数不要重跑，除非上一轮返回为空或报错；\n"
+        f"   已查过的具体查询：{already or '无'}（这些参数再次调用只会命中缓存，不会拿到新数据）；\n"
         "4. 拿到新证据后重新给出结论：若证据已足以支撑更高置信度，直接给最终结论并说明依据；"
         "若确实拿不到证据，明确写出「证据缺口」及由此带来的不确定性，不要为了凑置信度编造。"
     )
+
+
+def executed_query_digest(session: AgentSession, limit: int = 12) -> str:
+    """已执行的只读查询摘要（带参数）。
+
+    只给工具名没有用：模型看到「查过 prom.instant_query」仍不知道查的是哪条 PromQL，
+    于是会再查一遍。带上参数才能在提示里形成「这些已经查过」的约束。
+    """
+    lines: list[str] = []
+    seen: set[str] = set()
+    for call in reversed(session.executedToolCalls or []):
+        if getattr(call.risk, "level", "") != "readonly":
+            continue
+        text = f"{call.skill}.{call.tool}"
+        digest = describe_tool_args(call.args)
+        if digest:
+            text += f"({digest})"
+        if text in seen:
+            continue
+        seen.add(text)
+        lines.append(text)
+        if len(lines) >= limit:
+            break
+    return "；".join(reversed(lines))
 
 
 def _flatten(text: str, limit: int) -> str:
@@ -337,12 +363,10 @@ def build_recovered_context(session: AgentSession) -> str:
         )
         parts.append(f"- 已收集证据(最近 {min(5, len(session.evidence))} 条):\n{recent}")
     if session.executedToolCalls:
-        names: list[str] = []
-        for t in session.executedToolCalls:
-            n = f"{t.skill}.{t.tool}"
-            if n not in names:
-                names.append(n)
-        parts.append(f"- 已执行工具({len(session.executedToolCalls)} 次): {', '.join(names)}")
+        digest = executed_query_digest(session, limit=12)
+        parts.append(
+            f"- 已执行的只读查询({len(session.executedToolCalls)} 次，相同参数勿重跑): {digest or '无'}"
+        )
     if session.rootCause:
         parts.append(f"- 已有根因结论: {session.rootCause.summary}")
     if session.remediation:
@@ -758,15 +782,34 @@ async def run_agent_step(
             if not batch:
                 return
             items, batch[:] = list(batch), []
+            # 同批去重：parallel_tool_calls 下模型可能把同一查询发两遍（实测成对出现在同一秒）。
+            # 相同 (skill, tool, 规范化 args) 只真正执行一次，其余复用首个结果;
+            # 但每个 tool_call_id 仍各自落一条 tool 消息 —— OpenAI 协议要求调用与结果一一对应。
+            groups: dict[str, list[int]] = {}
+            keys: list[str] = []
+            for idx, (pending, _) in enumerate(items):
+                key = tool_cache.make_key(session_id, pending.skill, pending.tool, pending.args)
+                keys.append(key)
+                groups.setdefault(key, []).append(idx)
+
+            async def _run_group(leader: int) -> ToolExecutionResult:
+                return await _invoke_tool(session_id, items[leader][0])
+
             outcomes = await asyncio.gather(
-                *(_invoke_tool(session_id, pending) for pending, _ in items), return_exceptions=True
+                *(_run_group(idxs[0]) for idxs in groups.values()), return_exceptions=True
             )
-            for (pending, call_id), outcome in zip(items, outcomes):
+            by_key = dict(zip(groups.keys(), outcomes))
+
+            for idx, (pending, call_id) in enumerate(items):
+                outcome = by_key.get(keys[idx])
                 result = (
                     outcome
                     if isinstance(outcome, ToolExecutionResult)
                     else ToolExecutionResult(success=False, error=f"工具执行异常: {outcome}", durationMs=0)
                 )
+                if groups[keys[idx]][0] != idx and result.success:
+                    # 复用同批首个结果：cached=True 让审计/前端看出这条没实连后端
+                    result = result.model_copy(update={"cached": True, "durationMs": 0})
                 _record_tool_result(session_id, pending, result)
                 checkpoint.history.append(
                     {

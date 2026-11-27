@@ -8,7 +8,7 @@ from __future__ import annotations
 import json
 import time
 
-from . import artifacts, db, skills
+from . import artifacts, db, skills, tool_cache
 from .redact import redact, redact_value
 from .args_hash import compute_args_hash
 from .models import PendingToolCall, ToolExecutionResult
@@ -107,12 +107,25 @@ async def execute_tool_call(
                     f"该操作需 {required} 人分别批准，当前仅 {len(approvers)} 人批准，已拒绝执行",
                 )
 
+    # 只读结果复用：同会话同参数在 TTL 内再来一次时不再打后端（Prometheus/K8s/ES）。
+    # 仍写一条 audit（cache_hit=1），保证「查过什么、实查还是复用」都可追溯。
+    if not pending.risk.requiresApproval:
+        reused = tool_cache.get(session_id, pending.skill, pending.tool, pending.args)
+        if reused is not None:
+            _write_audit(pending, session_id, caller_agent, approved_by, reused, started_at)
+            return reused
+
     result = await skills.dispatch(pending.skill, pending.tool, pending.args)
     # 统一脱敏出口：skill 各自脱敏参差不齐，这里兜住全部下游（历史/审计/前端）
     result = _redact_result(result)
     if result.success and result.data is not None:
         # P3 Artifact：把工具产物（drawio 图 / 沙箱输出）登记到会话维度，失败不影响主链路
         artifacts.register_from_tool_result(session_id, pending.skill, pending.tool, result.data)
+    if tool_cache.cacheable(pending.risk.level):
+        tool_cache.put(session_id, pending.skill, pending.tool, pending.args, result)
+    else:
+        # 变更类执行后现场已变：同一会话里旧的指标/列表/日志都不该再被复用
+        tool_cache.invalidate(session_id)
     _write_audit(pending, session_id, caller_agent, approved_by, result, started_at)
     return result
 
@@ -166,6 +179,7 @@ def _write_audit(
             "approvalId": pending.approvalId,
             "approvedBy": approved_by,
             "success": result.success,
+            "cacheHit": bool(result.cached),
             "resultSummary": json.dumps(result.model_dump(), ensure_ascii=False)[:2000],
             "startedAt": started_at,
             "finishedAt": now_iso(),

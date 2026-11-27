@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import asyncio
+import time
 from typing import Any, Optional
 
 from fastapi import APIRouter, Body, HTTPException, Request
@@ -391,6 +392,21 @@ async def elk_search(payload: dict[str, Any] = Body(default={})) -> dict[str, An
     return {"ok": True, "data": result.data}
 
 
+# 同会话同内容短时间重复提交（回车+点发送、客户端重试）只应产生一轮：
+# 单纯靠前端禁用按钮不可靠，服务端按 (session, message, 窗口) 做幂等。
+_recent_posts: dict[str, tuple[str, float]] = {}
+_DEDUP_WINDOW_SECONDS = 5.0
+
+
+def _is_duplicate_post(session_id: str, message: str) -> bool:
+    now = time.time()
+    last = _recent_posts.get(session_id)
+    if last and last[0] == message and now - last[1] <= _DEDUP_WINDOW_SECONDS:
+        return True
+    _recent_posts[session_id] = (message, now)
+    return False
+
+
 @api_router.post("/sessions/{session_id}/messages")
 async def post_message(session_id: str, payload: dict[str, Any] = Body(default={})) -> dict[str, Any]:
     message = (payload or {}).get("message")
@@ -398,6 +414,10 @@ async def post_message(session_id: str, payload: dict[str, Any] = Body(default={
         raise HTTPException(status_code=404, detail="session not found")
     if not message:
         raise HTTPException(status_code=400, detail="message required")
+
+    if _is_duplicate_post(session_id, message):
+        # 幂等：重复提交不再广播 user_message、也不再起新轮次
+        return {"accepted": True, "duplicate": True}
 
     # 首个问题即会话命名：占位标题按用户消息替换，避免所有会话都叫「新的故障排查会话」
     sessions.maybe_auto_title(session_id, message)

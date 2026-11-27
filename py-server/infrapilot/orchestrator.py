@@ -15,6 +15,7 @@ from .sessions import (
     emit_event,
     end_turn,
     get_session,
+    turn_lock,
     update_session,
 )
 from .skill_packages import select_skills_for_turn, to_skill_doc
@@ -49,6 +50,20 @@ async def _run_turn(session_id: str, checkpoint) -> None:
 
 
 async def start_agent_turn(session_id: str, user_message: str) -> None:
+    session = get_session(session_id)
+    if session is None:
+        raise ValueError("session not found")
+
+    # 串行化：锁必须在 load_checkpoint 之前拿 —— 否则两个轮次各持一份旧快照，
+    # 后一轮会用过期 history 覆盖前一轮，且把同样的查询再跑一遍。
+    lock = turn_lock(session_id)
+    if lock.locked():
+        emit_event(session_id, "turn_queued", {"message": "上一轮仍在执行，本条消息已排队，将在当前轮结束后处理"})
+    async with lock:
+        await _start_agent_turn_locked(session_id, user_message)
+
+
+async def _start_agent_turn_locked(session_id: str, user_message: str) -> None:
     session = get_session(session_id)
     if session is None:
         raise ValueError("session not found")
@@ -95,10 +110,11 @@ async def resume_agent_turn(session_id: str, approval_id: str | None = None) -> 
     session = get_session(session_id)
     if session is None:
         raise ValueError("session not found")
-    checkpoint = load_checkpoint(session_id)
-    if checkpoint is None:
-        return
-    await _run_turn(session_id, checkpoint)
+    async with turn_lock(session_id):
+        checkpoint = load_checkpoint(session_id)
+        if checkpoint is None:
+            return
+        await _run_turn(session_id, checkpoint)
 
 
 async def run_agent_turn(session_id: str, user_message: str) -> None:
