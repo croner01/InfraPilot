@@ -85,6 +85,9 @@ const STATUS_FILTERS: { key: TopoStatusFilter; label: string }[] = [
 
 const WHEEL_MODE_KEY = "infrapilot.uiState.topoWheelMode";
 
+/** 自动适应时的缩放下限：低于这个值字就看不清了，改为保留可拖拽的画布。 */
+const MIN_FIT_ZOOM = 0.68;
+
 type WheelMode = "zoom" | "pan";
 
 function readWheelMode(): WheelMode {
@@ -196,7 +199,13 @@ export function TopologyPage({ notify, onDiagnose }: TopologyPageProps) {
   const fit = useCallback(() => {
     const el = viewportRef.current;
     if (!el) return;
-    setView(fitTransform(el.clientWidth, el.clientHeight, width, height, 30, 1));
+    const t = fitTransform(el.clientWidth, el.clientHeight, width, height, 30, 1);
+    // 整幅缩到 68% 以下时节点名就看不清了：宁可让用户拖一下，也不把字缩成蚂蚁
+    if (t.k < MIN_FIT_ZOOM) {
+      setView({ k: MIN_FIT_ZOOM, x: 24, y: 24 });
+      return;
+    }
+    setView(t);
   }, [width, height]);
 
   // 数据/过滤/隔离变化后自动适应画布；容器尺寸变化也重新贴合。

@@ -571,9 +571,10 @@ button.topo-legend__item:hover { background: var(--hover-bg, #f2f4f7); color: va
   flex-wrap: wrap;
 }
 
-/* 窄屏：详情栏落到画布下面，避免两栏都被挤扁 */
-@media (max-width: 1180px) {
+/* 窄屏：详情栏落到画布下面，把整幅宽度让给画布（否则 1× 也得缩到 50%，字看不清） */
+@media (max-width: 1400px) {
   .topo-workbench { flex-direction: column; }
+  /* 纵向排列时 flex:1 会把高度压成 0（flex-basis:0 优先于 height），这里必须收掉 */
+  .topo-canvas-card { flex: 0 0 auto; height: clamp(340px, calc(100vh - 360px), 720px); }
   .topo-detail { width: auto; max-height: none; }
-  .topo-canvas-card { height: clamp(340px, calc(100vh - 360px), 720px); }
 }
