@@ -31,6 +31,12 @@ from . import auth, scheduler, log_shipper
 async def lifespan(app: FastAPI):
     db.init_db()
     auth.ensure_seed_users()
+    # 进程重启会杀掉所有正在跑的轮次，内存里的活动任务随之消失；
+    # 启动时先扫一遍，把「状态还在跑但没人跑」的会话收敛掉。
+    try:
+        await scheduler.sweep_stalled_sessions()
+    except Exception as err:  # noqa: BLE001 - 启动清扫失败不应阻断服务
+        print(f"[main] 启动停滞清扫失败: {err}")
     if scheduler.enabled():
         scheduler.scheduler.start()
     if log_shipper.enabled():

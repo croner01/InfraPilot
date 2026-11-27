@@ -29,7 +29,14 @@ from .plan import extract_counter_evidence, extract_hypotheses, extract_plan, ex
 from .tool_summary import summarize_evidence
 from .policy import ALL_TOOLS, classify_risk, render_diff_preview
 from .prompts import build_skill_context, build_system_prompt
-from .sessions import check_cancelled, emit_event, emit_event_live, get_session, update_session
+from .sessions import (
+    RUNNING_STATUSES,
+    check_cancelled,
+    emit_event,
+    emit_event_live,
+    get_session,
+    update_session,
+)
 from .util import describe_tool_args, new_id, now_iso
 
 
@@ -621,61 +628,109 @@ async def apply_structured_rca(session_id: str, session: AgentSession, rca: dict
     await persist_root_cause_as_case(session_id, session, summary)
 
 
+_CONCLUSION_ASK = (
+    "已达最大迭代次数。请基于以上全部证据直接输出最终结论；"
+    "若要求 JSON 则输出 {summary, confidence, evidence_points, alternative_hypotheses, remediation}，"
+    "否则以【根因分析结论】开头，包含根因摘要、置信度(0-1)、支撑证据要点和修复建议；禁止调用任何工具。"
+)
+
+_JSON_SCHEMA_HINT = (
+    "只输出 JSON，且必须满足以下 JSON Schema：\n"
+    + json.dumps(structured.RCA_SCHEMA, ensure_ascii=False)
+)
+
+
+def _completion_content(completion: Any) -> Optional[str]:
+    choices = getattr(completion, "choices", None) or []
+    if not choices:
+        return None
+    return getattr(choices[0].message, "content", None)
+
+
+async def _request_conclusion(
+    _model: str, messages: list[dict[str, Any]], *, structured_rca: bool
+) -> tuple[Any, str]:
+    """请求最终结论，逐级降级：json_schema → json_object → 纯文本。
+
+    真实事故（2026-11-27）：DeepSeek 对 `response_format=json_schema` 直接返回
+    `400 This response_format type is unavailable now`。旧实现只有一个分支，异常被
+    `except` 吞掉后既不产生结论、也不写终态，会话就永远停在「执行中」。
+    """
+    attempts: list[dict[str, Any]] = []
+    if structured_rca:
+        attempts.append({"response_format": structured.build_response_format("root_cause", structured.RCA_SCHEMA)})
+        attempts.append({"response_format": {"type": "json_object"}, "schema_hint": _JSON_SCHEMA_HINT})
+    attempts.append({})
+
+    errors: list[str] = []
+    for attempt in attempts:
+        payload = dict(attempt)
+        schema_hint = payload.pop("schema_hint", None)
+        call_messages = list(messages)
+        if schema_hint:
+            # 网关不支持 json_schema 时，把 schema 塞进 prompt 仍能拿到结构化 JSON
+            call_messages.append({"role": "system", "content": schema_hint})
+        label = (payload.get("response_format") or {}).get("type") or "text"
+        try:
+            completion = await llm.get_client().chat.completions.create(
+                model=_model,
+                messages=call_messages,
+                tools=[],
+                tool_choice="none",
+                **payload,
+            )
+        except Exception as err:  # noqa: BLE001 - 换一种输出格式再试，不能中断收尾
+            errors.append(f"{label}: {err}")
+            continue
+        content = _completion_content(completion)
+        if content:
+            return completion, content
+        errors.append(f"{label}: 响应为空")
+    raise RuntimeError("；".join(errors) or "结论生成无可用响应")
+
+
 async def _conclude_from_existing_evidence(
     session_id: str, session: AgentSession, checkpoint: AgentCheckpoint
 ) -> None:
+    """迭代用尽时的兜底结论。失败必须留下原因，供 UI 显示「卡在哪」。"""
+    _model = session_model(session)
+    structured_rca = os.environ.get("INFRAPILOT_STRUCTURED_RCA", "1") not in ("0", "false", "False", "")
+    messages = [*checkpoint.history, {"role": "user", "content": _CONCLUSION_ASK}]
+    _t0 = time.time()
+
     try:
-        _model = session_model(session)
-        _t0 = time.time()
-        # P2 结构化输出：请求 JSON Schema 约束的结论；不支持该参数的网关会自动回退到正则解析
-        structured_rca = os.environ.get("INFRAPILOT_STRUCTURED_RCA", "1") not in ("0", "false", "False", "")
-        extra: dict[str, Any] = (
-            {"response_format": structured.build_response_format("root_cause", structured.RCA_SCHEMA)}
-            if structured_rca
-            else {}
-        )
-        completion = await llm.get_client().chat.completions.create(
-            model=_model,
-            messages=[
-                *checkpoint.history,
-                {
-                    "role": "user",
-                    "content": "已达最大迭代次数。请基于以上全部证据直接输出最终结论；"
-                    "若要求 JSON 则输出 {summary, confidence, evidence_points, alternative_hypotheses, remediation}，"
-                    "否则以【根因分析结论】开头，包含根因摘要、置信度(0-1)、支撑证据要点和修复建议；禁止调用任何工具。",
-                },
-            ],
-            tools=[],
-            tool_choice="none",
-            **extra,
-        )
-        _usage = getattr(completion, "usage", None)
-        _record_usage(
-            session_id,
-            _model,
-            type(
-                "_U",
-                (),
-                {
-                    "promptTokens": int(getattr(_usage, "prompt_tokens", 0) or 0) if _usage else 0,
-                    "completionTokens": int(getattr(_usage, "completion_tokens", 0) or 0) if _usage else 0,
-                },
-            )(),
-            _t0,
-            "conclusion",
-        )
-        choices = getattr(completion, "choices", None) or []
-        content = getattr(choices[0].message, "content", None) if choices else None
-        if content:
-            checkpoint.history.append({"role": "assistant", "content": content})
-            parsed_rca = structured.parse_conclusion(content) if structured_rca else None
-            if parsed_rca:
-                emit_event(session_id, "assistant_message", {"content": content})
-                await apply_structured_rca(session_id, session, parsed_rca)
-            else:
-                await process_assistant_content(session_id, session, content)
-    except Exception as err:  # noqa: BLE001
-        print(f"[runner] 最终结论生成失败: {err}")
+        completion, content = await _request_conclusion(_model, messages, structured_rca=structured_rca)
+    except Exception as err:  # noqa: BLE001 - 三条路径都失败：记录原因，交给上层收尾
+        message = f"结论生成失败：{err}"
+        print(f"[runner] {message}")
+        update_session(session_id, lambda s, m=message: setattr(s, "lastError", m))
+        emit_event(session_id, "conclusion_failed", {"message": message})
+        return
+
+    _usage = getattr(completion, "usage", None)
+    _record_usage(
+        session_id,
+        _model,
+        type(
+            "_U",
+            (),
+            {
+                "promptTokens": int(getattr(_usage, "prompt_tokens", 0) or 0) if _usage else 0,
+                "completionTokens": int(getattr(_usage, "completion_tokens", 0) or 0) if _usage else 0,
+            },
+        )(),
+        _t0,
+        "conclusion",
+    )
+
+    checkpoint.history.append({"role": "assistant", "content": content})
+    update_session(session_id, lambda s: setattr(s, "lastError", None))
+    parsed_rca = structured.parse_conclusion(content)
+    if parsed_rca:
+        emit_event(session_id, "assistant_message", {"content": content})
+        await apply_structured_rca(session_id, session, parsed_rca)
+        return
+    await process_assistant_content(session_id, session, content)
 
 
 async def recall_available_tools(checkpoint: AgentCheckpoint) -> list[ToolDef]:
@@ -734,13 +789,31 @@ async def run_agent_step(
         delta = _StreamDeltaCoalescer(
             lambda text: emit_event_live(session_id, "assistant_delta", {"content": text})
         )
-        # 限流/连接抖动/网关 5xx 在 stream_chat 内部重试，一次抖动不该让整轮诊断失败
-        collected = await llm.stream_chat(
-            model=_model,
-            messages=checkpoint.history,
-            tools=to_openai_tools(available_tools),
-            on_delta=delta.add,
-        )
+        # 最后一轮预算：明令禁止再调工具，逼模型直接给结论；
+        # 否则只能走「迭代用尽 → 兜底结论」这条路，而兜底结论本身就是最容易失败的一环。
+        budget_note: Optional[dict[str, Any]] = None
+        if max_iterations - checkpoint.iteration <= 0:
+            budget_note = {
+                "role": "system",
+                "content": "本轮是最后一轮：禁止再调用任何工具，必须立即基于已有证据输出最终结论"
+                "（以【根因分析结论】开头，包含根因摘要、置信度 0-1、关键证据与修复建议）。",
+            }
+            checkpoint.history.append(budget_note)
+        try:
+            # 限流/连接抖动/网关 5xx 在 stream_chat 内部重试，一次抖动不该让整轮诊断失败
+            collected = await llm.stream_chat(
+                model=_model,
+                messages=checkpoint.history,
+                tools=to_openai_tools(available_tools),
+                on_delta=delta.add,
+            )
+        finally:
+            if budget_note is not None:
+                # 只对本轮生效，不写进持久历史，避免污染后续轮次的上下文
+                try:
+                    checkpoint.history.remove(budget_note)
+                except ValueError:
+                    pass
         delta.flush()
         _record_usage(session_id, _model, collected, _t0, "agent")
         message: dict[str, Any] = {"role": "assistant", "content": collected.content or None}
@@ -975,10 +1048,22 @@ async def run_agent_step(
         await flush_readonly_batch()
 
     await _conclude_from_existing_evidence(session_id, session, checkpoint)
+    final = get_session(session_id) or session
+    has_conclusion = final.rootCause is not None
+    # 兜底结论失败时没有任何人会写终态：这里必须收尾，否则会话永远停在「执行中」。
+    if final.status in RUNNING_STATUSES:
+        update_session(session_id, lambda s: setattr(s, "status", "closed"))
+        checkpoint.status = "closed"
     emit_event(
         session_id,
         "status",
-        {"status": "max_iterations_reached", "message": "已达最大迭代次数,已基于现有证据生成阶段性结论"},
+        {
+            "status": "max_iterations_reached",
+            "message": "已达最大迭代次数，已基于现有证据生成阶段性结论"
+            if has_conclusion
+            else "已达最大迭代次数，且结论生成通道不可用，本轮已结束（无结论）",
+            "hasConclusion": has_conclusion,
+        },
     )
     emit_event(session_id, "done", {})
     save_checkpoint(checkpoint)

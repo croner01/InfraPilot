@@ -8,6 +8,7 @@ from .checkpoint import load_checkpoint, save_checkpoint
 from .prompts import build_skill_context
 from .runner import create_initial_checkpoint, run_agent_step
 from .sessions import (
+    RUNNING_STATUSES,
     SessionCancelled,
     begin_turn,
     check_cancelled,
@@ -28,6 +29,20 @@ def _finalize_cancel(session_id: str, message: str) -> None:
     emit_event(session_id, "done", {})
 
 
+def _finalize_if_running(session_id: str, message: str = "本轮已结束") -> None:
+    """轮次正常返回后兜底收敛：状态仍算「执行中」就置为 closed。
+
+    等待审批是合法的暂停（阻塞在人），不能在这里被关掉。
+    """
+    session = get_session(session_id)
+    if session is None or session.status not in RUNNING_STATUSES:
+        return
+    if session.status == "awaiting_approval":
+        return
+    update_session(session_id, lambda s: setattr(s, "status", "closed"))
+    emit_event(session_id, "status", {"status": "closed", "message": message})
+
+
 async def _run_turn(session_id: str, checkpoint) -> None:
     """统一的轮次执行包装：登记活动任务，任何中断/异常都保证状态收敛。"""
     begin_turn(session_id)
@@ -35,6 +50,8 @@ async def _run_turn(session_id: str, checkpoint) -> None:
         # 覆盖「任务已创建但尚未登记为活动轮次」的时间窗：此时的中断请求也能生效
         check_cancelled(session_id)
         await run_agent_step(session_id, checkpoint)
+        # 正常返回不代表状态收敛了（历史上就是这里漏写，留下了永久「执行中」的僵尸）
+        _finalize_if_running(session_id)
     except SessionCancelled:
         _finalize_cancel(session_id, "任务已被用户中断")
     except asyncio.CancelledError:

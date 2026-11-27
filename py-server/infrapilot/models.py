@@ -199,6 +199,9 @@ class AgentSession(Base):
     hypotheses: list[Hypothesis] = Field(default_factory=list)
     # 老会话的 state_json 没有该字段，默认值保证升级后行为不变
     policy: SessionPolicy = Field(default_factory=SessionPolicy)
+    # 最近一次失败原因（结论生成失败 / 收尾异常）。前端据此显示「卡在哪」，
+    # 不再只把错误打到容器 stdout —— 线上没人能看到容器日志。
+    lastError: Optional[str] = None
 
 
 class AgentCheckpoint(Base):

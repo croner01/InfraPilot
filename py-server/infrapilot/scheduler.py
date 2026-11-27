@@ -198,6 +198,7 @@ class Scheduler:
             try:
                 await self.run_due()
                 await sweep_expired_approvals()
+                await sweep_stalled_sessions()
             except Exception as err:  # noqa: BLE001 - 单次 tick 失败不应终止循环
                 print(f"[scheduler] tick 失败: {err}")
             try:
@@ -299,6 +300,60 @@ async def sweep_expired_approvals() -> list[str]:
         except Exception as err:  # noqa: BLE001
             print(f"[scheduler] 审批过期事件广播失败 {item['id']}: {err}")
     return [item["id"] for item in expired]
+
+
+async def sweep_stalled_sessions() -> list[str]:
+    """回收「状态还在跑、但已经没有任务在跑」的僵尸会话。
+
+    两个真实来源：
+    1. 轮次正常返回却没写终态（结论生成失败就是典型）；
+    2. 进程重启把正在跑的 asyncio 任务直接杀掉，内存里的活动任务全部消失。
+
+    判定不看「跑多久」，只看「有没有活动任务 + 静默多久」，避免误杀长任务；
+    `awaiting_approval` 天然没有活动任务，必须排除。
+    """
+    from . import liveness
+    from .sessions import RUNNING_STATUSES, emit_event, update_session
+
+    try:
+        rows = db.list_sessions_by_statuses([s for s in RUNNING_STATUSES if s != "awaiting_approval"])
+    except Exception as err:  # noqa: BLE001 - 清扫失败不应中断调度循环
+        print(f"[scheduler] 停滞会话扫描失败: {err}")
+        return []
+
+    closed: list[str] = []
+    for row in rows:
+        info = liveness.describe(
+            session_id=row["id"],
+            status=row["status"],
+            updated_at=row.get("updated_at"),
+            last_event_at=row.get("last_event_at"),
+            last_event_type=row.get("last_event_type"),
+        )
+        if info["live"] or not info["stalled"]:
+            continue
+        detail = (
+            f"无活动轮次，最后事件 {info['lastEventType'] or '无'}"
+            f"（{info['idleSeconds']} 秒前）"
+        )
+        try:
+            def _close(s, detail=detail):  # type: ignore[no-untyped-def]
+                s.status = "closed"
+                # 自动收尾也要留下原因：关掉之后 banner 仍要能解释发生了什么
+                s.lastError = f"任务已停止响应：{detail}"
+
+            update_session(row["id"], _close)
+            emit_event(
+                row["id"],
+                "status",
+                {"status": "stalled", "message": f"任务已停止响应：{detail}，已自动结束本轮"},
+            )
+            emit_event(row["id"], "done", {})
+            closed.append(row["id"])
+            print(f"[scheduler] 回收停滞会话 {row['id'][:8]}: {detail}")
+        except Exception as err:  # noqa: BLE001 - 单会话失败不影响其余
+            print(f"[scheduler] 回收停滞会话失败 {row['id']}: {err}")
+    return closed
 
 
 async def _run_diagnosis(session_id: str, prompt: str) -> None:

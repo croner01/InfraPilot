@@ -53,7 +53,9 @@ async def execute(tool: str, args: dict[str, Any]) -> ToolExecutionResult:
             task,
             title=args.get("title"),
             skills=args.get("skills") or None,
-            max_iterations=int(args.get("max_iterations") or 8),
+            # 下限 8：主 Agent 常给出过小的预算（实测给过 6），
+            # 「全流程梳理」这类任务会在合成结论前就用完，直接落进兜底路径。
+            max_iterations=max(8, min(24, int(args.get("max_iterations") or 12))),
         )
     except Exception as err:  # noqa: BLE001 - 子 Agent 异常不应中断主会话
         return ToolExecutionResult(success=False, error=f"子 Agent 执行失败: {err}", durationMs=int((time.time() - start) * 1000))

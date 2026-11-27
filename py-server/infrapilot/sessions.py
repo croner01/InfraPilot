@@ -52,6 +52,15 @@ def has_active_turn(session_id: str) -> bool:
     return bool(_active_turns.get(session_id))
 
 
+def has_active_turn(session_id: str) -> bool:
+    """历史上是否真有 asyncio 任务在跑。
+
+    `status` 是业务状态，可能因为收尾逻辑漏写而停在 executing；判断「是否卡住」
+    必须看这里 —— 没有活动任务 + 长时间无事件，才是真正的僵尸。
+    """
+    return any(not t.done() for t in _active_turns.get(session_id, ()))
+
+
 def begin_turn(session_id: str) -> None:
     """登记当前 asyncio 任务为本会话的活动轮次。"""
     task = asyncio.current_task()
@@ -211,6 +220,7 @@ def _persist(session: AgentSession) -> None:
         session.status,
         session.model_dump_json(),
         _session_user_ids.get(session.id),
+        session.lastError,
     )
 
 

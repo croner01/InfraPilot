@@ -29,7 +29,8 @@ CREATE TABLE IF NOT EXISTS sessions (
   status TEXT NOT NULL,
   state_json TEXT NOT NULL,
   created_at TEXT NOT NULL,
-  updated_at TEXT NOT NULL
+  updated_at TEXT NOT NULL,
+  last_error TEXT
 );
 
 CREATE TABLE IF NOT EXISTS audit_log (
@@ -272,6 +273,8 @@ def init_db() -> None:
             _add_column_if_missing("session_memories", col, ddl)
         # P0 认证与多租户：user_id 贯穿三张核心表（Node 版尚未落地，Python 版先行）
         _add_column_if_missing("sessions", "user_id", "TEXT")
+        # 失败原因落到列上：会话列表就能直接带出「为什么停」，不必解析每行 state_json
+        _add_column_if_missing("sessions", "last_error", "TEXT")
         _add_column_if_missing("audit_log", "user_id", "TEXT")
         # 只读结果复用：1 表示这次没有真实请求后端，方便排查「同一查询重复出现」
         _add_column_if_missing("audit_log", "cache_hit", "INTEGER NOT NULL DEFAULT 0")
@@ -315,7 +318,12 @@ def query_one(sql: str, params: Iterable[Any] = ()) -> Optional[sqlite3.Row]:
 
 
 def upsert_session(
-    session_id: str, title: str, status: str, state_json: str, user_id: Optional[str] = None
+    session_id: str,
+    title: str,
+    status: str,
+    state_json: str,
+    user_id: Optional[str] = None,
+    last_error: Optional[str] = None,
 ) -> None:
     from .util import now_iso
 
@@ -324,14 +332,15 @@ def upsert_session(
         existing = query_one("SELECT id FROM sessions WHERE id = ?", (session_id,))
         if existing:
             execute(
-                "UPDATE sessions SET title=?, status=?, state_json=?, updated_at=?, user_id=COALESCE(?, user_id) WHERE id=?",
-                (title, status, state_json, now, user_id, session_id),
+                "UPDATE sessions SET title=?, status=?, state_json=?, updated_at=?, "
+                "user_id=COALESCE(?, user_id), last_error=? WHERE id=?",
+                (title, status, state_json, now, user_id, last_error, session_id),
             )
         else:
             execute(
-                "INSERT INTO sessions (id, title, status, state_json, created_at, updated_at, user_id)"
-                " VALUES (?,?,?,?,?,?,?)",
-                (session_id, title, status, state_json, now, now, user_id),
+                "INSERT INTO sessions (id, title, status, state_json, created_at, updated_at, user_id, last_error)"
+                " VALUES (?,?,?,?,?,?,?,?)",
+                (session_id, title, status, state_json, now, now, user_id, last_error),
             )
 
 
@@ -339,11 +348,44 @@ def get_session_row(session_id: str) -> Optional[sqlite3.Row]:
     return query_one("SELECT state_json FROM sessions WHERE id = ?", (session_id,))
 
 
+# 列表需要「最后一条事件」判断会话是否还在动，用相关子查询一次带出，避免 N+1
+_LAST_EVENT_COLUMNS = (
+    "(SELECT timestamp FROM timeline_events e WHERE e.session_id = sessions.id "
+    "AND e.type != 'checkpoint_saved' ORDER BY timestamp DESC LIMIT 1) AS last_event_at, "
+    "(SELECT type FROM timeline_events e WHERE e.session_id = sessions.id "
+    "AND e.type != 'checkpoint_saved' ORDER BY timestamp DESC LIMIT 1) AS last_event_type"
+)
+
+
 def list_sessions() -> list[dict[str, Any]]:
     rows = query_all(
-        "SELECT id, title, status, created_at, updated_at FROM sessions ORDER BY updated_at DESC LIMIT 50"
+        "SELECT id, title, status, created_at, updated_at, last_error, " + _LAST_EVENT_COLUMNS +
+        " FROM sessions ORDER BY updated_at DESC LIMIT 50"
     )
     return [dict(r) for r in rows]
+
+
+def list_sessions_by_statuses(statuses: Iterable[str]) -> list[dict[str, Any]]:
+    """按状态取会话（含最后事件），供停滞清扫使用；不受列表 LIMIT 50 影响。"""
+    items = list(statuses)
+    if not items:
+        return []
+    placeholders = ",".join("?" for _ in items)
+    rows = query_all(
+        "SELECT id, title, status, created_at, updated_at, last_error, " + _LAST_EVENT_COLUMNS +
+        f" FROM sessions WHERE status IN ({placeholders}) ORDER BY updated_at DESC",
+        items,
+    )
+    return [dict(r) for r in rows]
+
+
+def last_timeline_event(session_id: str) -> Optional[dict[str, Any]]:
+    row = query_one(
+        "SELECT type, timestamp FROM timeline_events WHERE session_id = ? AND type != 'checkpoint_saved' "
+        "ORDER BY timestamp DESC LIMIT 1",
+        (session_id,),
+    )
+    return dict(row) if row else None
 
 
 def list_awaiting_approval_sessions() -> list[dict[str, Any]]:

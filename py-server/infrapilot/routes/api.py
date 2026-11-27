@@ -24,7 +24,22 @@ api_router = APIRouter()
 
 @api_router.get("/sessions")
 def list_sessions() -> list[dict[str, Any]]:
-    return sessions.list_session_summaries()
+    from .. import liveness
+
+    rows = sessions.list_session_summaries()
+    for row in rows:
+        # 前端按 camelCase 读；列表也要带 lastError，否则「已关闭」的会话无法解释原因
+        row["lastError"] = row.pop("last_error", None)
+        row.update(
+            liveness.describe(
+                session_id=row["id"],
+                status=row["status"],
+                updated_at=row.get("updated_at"),
+                last_event_at=row.get("last_event_at"),
+                last_event_type=row.get("last_event_type"),
+            )
+        )
+    return rows
 
 
 @api_router.post("/sessions")
@@ -41,10 +56,23 @@ def create_session(request: Request, payload: dict[str, Any] = Body(default={}))
 
 @api_router.get("/sessions/{session_id}")
 def get_session(session_id: str) -> dict[str, Any]:
+    from .. import db, liveness
+
     session = sessions.get_session(session_id)
     if session is None:
         raise HTTPException(status_code=404, detail="not found")
-    return session.model_dump()
+    payload = session.model_dump()
+    last = db.last_timeline_event(session_id) or {}
+    payload.update(
+        liveness.describe(
+            session_id=session_id,
+            status=session.status,
+            updated_at=session.updatedAt,
+            last_event_at=last.get("timestamp"),
+            last_event_type=last.get("type"),
+        )
+    )
+    return payload
 
 
 @api_router.get("/sessions/{session_id}/audit")

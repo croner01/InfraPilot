@@ -42,7 +42,7 @@ async def run_subagent(
     *,
     title: Optional[str] = None,
     skills: Optional[list[str]] = None,
-    max_iterations: int = 8,
+    max_iterations: int = 12,
     user_id: Optional[str] = None,
 ) -> dict[str, Any]:
     """启动一个隔离子会话执行子任务，返回结构化结果。"""
