@@ -68,7 +68,13 @@ def _prom_request(
     with httpx.Client(timeout=timeout or _DEFAULT_TIMEOUT) as client:
         response = client.get(url, params=params, headers=headers)
     if response.status_code >= 400:
-        raise RuntimeError(f"Prometheus API {response.status_code}: {response.text[:300]}")
+        detail = (response.text or "").strip()[:300] or response.reason_phrase
+        hint = ""
+        if response.status_code in (401, 403):
+            hint = "；目标拒绝访问：确认 URL 指向 Prometheus 本身而非其前置网关，并检查是否需要 Authorization 头"
+        elif response.status_code == 404:
+            hint = "；路径不存在：确认数据源 URL 未带多余的路径前缀"
+        raise RuntimeError(f"Prometheus API {response.status_code} @ {api_path}: {detail}{hint}")
     body = response.json()
     if body.get("status") != "success":
         raise RuntimeError(f"Prometheus 查询失败: {body.get('errorType') or ''} {body.get('error') or 'unknown error'}")
