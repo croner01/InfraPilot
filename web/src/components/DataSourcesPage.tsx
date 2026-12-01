@@ -52,6 +52,34 @@ const QUICK_QUERIES = [
 ];
 
 const PROMQL_HISTORY_KEY = "infrapilot.promql.history";
+const PROMQL_TARGET_KEY = "infrapilot.promql.target";
+const DB_TARGET_KEY = "infrapilot.db.target";
+
+/**
+ * 选出要查询的后端：优先沿用上次选中的，其次第一个已启用的，最后退回列表首项。
+ * 抽成纯函数是因为「列表异步到达后要重算」与「初始化」两处得用同一套规则。
+ */
+function pickTargetId<T extends { id: string; enabled?: boolean }>(list: T[], preferred?: string | null): string {
+  if (preferred && list.some((s) => s.id === preferred)) return preferred;
+  return list.find((s) => s.enabled)?.id ?? list[0]?.id ?? "";
+}
+
+function readStoredId(key: string): string | null {
+  try {
+    return localStorage.getItem(key);
+  } catch {
+    // 隐私模式 / 存储被禁：忽略，退回默认后端
+    return null;
+  }
+}
+
+function storeId(key: string, id: string): void {
+  try {
+    localStorage.setItem(key, id);
+  } catch {
+    // 存储失败只影响下次默认值，不影响本次查询
+  }
+}
 
 export function DataSourcesPage({
   notify,
@@ -139,8 +167,7 @@ function MetricsPanel({
   notify: (msg: string, type?: "error" | "success") => void;
   onOpenSettings: (section: string) => void;
 }) {
-  const enabled = systems.filter((s) => s.enabled);
-  const [targetId, setTargetId] = useState<string>(enabled[0]?.id ?? systems[0]?.id ?? "");
+  const [targetId, setTargetId] = useState<string>(() => readStoredId(PROMQL_TARGET_KEY) ?? "");
   const [query, setQuery] = useState("up");
   const [rangeIdx, setRangeIdx] = useState(1);
   const [loading, setLoading] = useState(false);
@@ -157,6 +184,15 @@ function MetricsPanel({
   const chartRef = useRef<HTMLDivElement | null>(null);
 
   const target = systems.find((s) => s.id === targetId);
+
+  // 数据源列表是异步加载的：首帧 systems 为空，targetId 只能落成 ""。
+  // 列表到位后必须重新对齐，否则 target 永远是 undefined —— 下拉框看似已选中
+  // （React 在 value 不匹配时回退选中首项），查询却提示"请先添加数据源"。
+  useEffect(() => {
+    // 列表还没到就别动 targetId，否则会把上次记住的后端冲掉
+    if (systems.length === 0) return;
+    setTargetId((cur) => (systems.some((s) => s.id === cur) ? cur : pickTargetId(systems, null)));
+  }, [systems]);
 
   useEffect(() => {
     if (!target) return;
@@ -186,7 +222,11 @@ function MetricsPanel({
 
   const runQuery = async (q?: string) => {
     if (!target) {
-      notify("请先在设置中添加并启用 Prometheus 数据源");
+      notify(
+        systems.length === 0
+          ? "尚未配置 Prometheus 数据源，请先在「设置 → 指标数据源」中添加"
+          : "请先选择一个 Prometheus 数据源",
+      );
       return;
     }
     const promql = (q ?? query).trim();
@@ -242,7 +282,14 @@ function MetricsPanel({
     <div className="ds-stack">
       <div className="card ds-card">
         <div className="ds-toolbar">
-          <select className="input input--sm" value={targetId} onChange={(e) => setTargetId(e.target.value)}>
+          <select
+            className="input input--sm"
+            value={targetId}
+            onChange={(e) => {
+              setTargetId(e.target.value);
+              storeId(PROMQL_TARGET_KEY, e.target.value);
+            }}
+          >
             {systems.map((s) => (
               <option key={s.id} value={s.id}>
                 {s.name}{s.enabled ? "" : "（已禁用）"} · {s.url}
@@ -499,8 +546,7 @@ function DatabasePanel({
   notify: (msg: string, type?: "error" | "success") => void;
   onOpenSettings: (section: string) => void;
 }) {
-  const enabled = systems.filter((s) => s.enabled);
-  const [targetId, setTargetId] = useState(enabled[0]?.id ?? systems[0]?.id ?? "");
+  const [targetId, setTargetId] = useState<string>(() => readStoredId(DB_TARGET_KEY) ?? "");
   const [sql, setSql] = useState("SELECT name FROM sqlite_master WHERE type='table' ORDER BY name");
   const [loading, setLoading] = useState(false);
   const [result, setResult] = useState<{ columns: string[]; rows: Array<Record<string, unknown>>; total?: number; truncated?: boolean } | null>(null);
@@ -508,9 +554,19 @@ function DatabasePanel({
 
   const target = systems.find((s) => s.id === targetId);
 
+  // 与指标面板同源的问题：systems 异步到位后要重新对齐 targetId
+  useEffect(() => {
+    if (systems.length === 0) return;
+    setTargetId((cur) => (systems.some((s) => s.id === cur) ? cur : pickTargetId(systems, null)));
+  }, [systems]);
+
   const runSql = async () => {
     if (!target) {
-      notify("请先添加数据库数据源");
+      notify(
+        systems.length === 0
+          ? "尚未配置数据库数据源，请先在「设置 → 数据库数据源」中添加"
+          : "请先选择一个数据库数据源",
+      );
       return;
     }
     setLoading(true);
@@ -555,7 +611,14 @@ function DatabasePanel({
     <div className="ds-stack">
       <div className="card ds-card">
         <div className="ds-toolbar">
-          <select className="input input--sm" value={targetId} onChange={(e) => setTargetId(e.target.value)}>
+          <select
+            className="input input--sm"
+            value={targetId}
+            onChange={(e) => {
+              setTargetId(e.target.value);
+              storeId(DB_TARGET_KEY, e.target.value);
+            }}
+          >
             {systems.map((s) => (
               <option key={s.id} value={s.id}>
                 {s.name} · {s.dialect}{s.enabled ? "" : "（已禁用）"}
