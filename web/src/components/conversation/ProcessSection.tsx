@@ -1,5 +1,6 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Markdown } from '../ui/Markdown.js'
+import { copyText } from '../../lib/clipboard.js'
 import { intentForTitle, toolNameFromTitle } from '../../lib/tool-intent.js'
 import type { ThinkKind } from './thinking.js'
 import './process-section.css'
@@ -20,6 +21,8 @@ export type ProcessItem = {
   resultText?: string
   /** 工具输出摘要（L1，始终显示一行；原始返回折叠在 L2） */
   resultSummary?: string
+  /** 本次真实执行过的 shell 命令（没有执行 shell 时为 undefined，界面不出现该块） */
+  commands?: string[]
   /** 风险等级（readonly / low / medium / high / critical） */
   riskLevel?: string
   /** 耗时（毫秒） */
@@ -128,11 +131,23 @@ export function ThinkCard({
 export function ToolCallCard({ item }: { item: ProcessItem }) {
   // 默认收起：一次只读调用只留一行「意图 + 耗时 + 摘要」，失败才自动展开
   const [expanded, setExpanded] = useState(item.status === 'fail')
+  const [copyState, setCopyState] = useState<'idle' | 'copied' | 'failed'>('idle')
+  const copyTimer = useRef<number | undefined>(undefined)
+  useEffect(() => () => window.clearTimeout(copyTimer.current), [])
   const argsText = item.args && Object.keys(item.args).length > 0 ? JSON.stringify(item.args, null, 2) : null
-  const hasBody = Boolean(argsText || item.resultText)
+  // 只有后端真的执行过 shell 才会带 commands；没有就整块不渲染（不拼「等价命令」）
+  const commands = item.commands && item.commands.length > 0 ? item.commands : undefined
+  const hasBody = Boolean(argsText || item.resultText || commands)
   const argsInline = summarizeArgs(item.args)
   const name = item.title.replace(/\(\)$/, '')
   const intent = intentForTitle(item.title)
+  const copyCommands = async () => {
+    if (!commands) return
+    const ok = await copyText(commands.join('\n'))
+    setCopyState(ok ? 'copied' : 'failed')
+    window.clearTimeout(copyTimer.current)
+    copyTimer.current = window.setTimeout(() => setCopyState('idle'), 1600)
+  }
 
   return (
     <div className={`ui-toolcard ui-toolcard--${item.status ?? 'running'}`}>
@@ -164,6 +179,11 @@ export function ToolCallCard({ item }: { item: ProcessItem }) {
           </span>
         )}
         <span className="ui-toolcard__meta">
+          {commands && (
+            <span className="ui-toolcard__shell" title="本次确实执行了 shell 命令，展开可查看">
+              $
+            </span>
+          )}
           {item.riskLevel && <span className={`ui-toolcard__badge ui-toolcard__badge--${item.riskLevel}`}>{item.riskLevel}</span>}
           {item.durationMs != null && <span>{item.durationMs}ms</span>}
           {item.detail && <span>{item.detail}</span>}
@@ -177,6 +197,22 @@ export function ToolCallCard({ item }: { item: ProcessItem }) {
       )}
       {expanded && hasBody && (
         <div className="ui-toolcard__body">
+          {commands && (
+            <div className="ui-toolcard__section">
+              <div className="ui-toolcard__section-label ui-toolcard__section-label--row">
+                <span>实际命令（已脱敏）</span>
+                <button
+                  type="button"
+                  className={`ui-toolcard__copy${copyState === 'failed' ? ' ui-toolcard__copy--fail' : ''}`}
+                  onClick={copyCommands}
+                  aria-label="复制实际命令"
+                >
+                  {copyState === 'copied' ? '已复制' : copyState === 'failed' ? '复制失败' : '复制'}
+                </button>
+              </div>
+              <pre className="ui-toolcard__code ui-toolcard__code--command">{commands.join('\n')}</pre>
+            </div>
+          )}
           {argsText && (
             <div className="ui-toolcard__section">
               <div className="ui-toolcard__section-label">入参</div>

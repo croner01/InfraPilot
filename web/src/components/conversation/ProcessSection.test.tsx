@@ -70,6 +70,31 @@ describe('ToolCallCard', () => {
     render(<ToolCallCard item={{ ...item, title: 'k8s.some_new_tool()' }} />)
     expect(screen.getByText(/k8s\.some_new_tool/)).toBeInTheDocument()
   })
+
+  it('renders the command block only when a shell command really ran', async () => {
+    const { unmount } = render(
+      <ToolCallCard item={{ ...item, status: 'fail', commands: ['node-1 $ df -h', 'cat /etc/hosts'] }} />,
+    )
+    // 折叠态只留一个 `$` 提示，命令内容不占正文
+    expect(screen.getByText('$')).toBeInTheDocument()
+    expect(screen.getByText('实际命令（已脱敏）')).toBeInTheDocument()
+    expect(screen.getByText(/node-1 \$ df -h/)).toBeInTheDocument()
+    unmount()
+
+    // 没有执行 shell（K8s/Prometheus 这类）时整块不出现
+    render(<ToolCallCard item={item} />)
+    expect(screen.queryByText('$')).not.toBeInTheDocument()
+    expect(screen.queryByText('实际命令（已脱敏）')).not.toBeInTheDocument()
+  })
+
+  it('copies the executed command and reports success', async () => {
+    // 失败调用默认展开，命令块与复制按钮可直接操作
+    render(<ToolCallCard item={{ ...item, status: 'fail', commands: ['df -h', 'free -m'] }} />)
+    // user-event 会接管 navigator.clipboard，读回内容即可确认复制的是这两条命令
+    await userEvent.setup().click(screen.getByRole('button', { name: '复制实际命令' }))
+    expect(await navigator.clipboard.readText()).toBe('df -h\nfree -m')
+    expect(await screen.findByText('已复制')).toBeInTheDocument()
+  })
 })
 
 describe('ToolGroupCard', () => {

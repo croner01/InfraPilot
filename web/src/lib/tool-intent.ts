@@ -24,6 +24,7 @@ const TOOL_INTENTS: Record<string, string> = {
   'k8s.exec_pod_command': '在容器内执行命令',
   'k8s.patch_deployment_memory_limit': '调整内存 limit',
   'k8s.delete_pod': '重建 Pod',
+  'linux.run_command': '在主机执行诊断命令',
   'linux.execute': '在主机执行命令',
   'linux.execute_on_host': '在主机执行命令',
   'linux.run': '在主机执行命令',

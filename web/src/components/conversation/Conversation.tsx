@@ -457,6 +457,10 @@ function toProcessItem(event: TimelineEvent): ProcessItem {
         args: p.args,
         resultText: resultToText(p.result),
         resultSummary: summary?.headline,
+        commands:
+          Array.isArray(p.result?.commands) && p.result.commands.length > 0
+            ? p.result.commands.map((line: unknown) => String(line))
+            : undefined,
         time: formatClock(event.timestamp),
       }
     }
