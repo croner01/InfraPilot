@@ -20,6 +20,7 @@ from typing import Any, Optional
 from ..models import ToolDef, ToolExecutionResult
 from ..redact import redact
 from ..util import kill_quietly
+from .. import command_trace
 from .. import remote as remote_skill
 from .allowlist import is_command_allowed, sanitize_pattern
 
@@ -231,6 +232,8 @@ async def run(cmd: str, args: list[str], timeout_ms: int = 8000) -> dict[str, An
         )
     except (FileNotFoundError, PermissionError, OSError) as err:
         return {"stdout": "", "stderr": "", "code": 127, "error": str(err)}
+    # 子进程真的起来了才算「执行过」：命令不存在/无权限时不会留下记录
+    command_trace.record(cmd, args, host="local")
     try:
         stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout_ms / 1000)
     except asyncio.TimeoutError:
@@ -260,6 +263,10 @@ async def execute_on_host(
         res = await asyncio.to_thread(
             remote_skill.ssh_execute, host, command, args, timeout_ms, "linux-skill"
         )
+        # cmdLine 只有真正把命令发到远端后才返回，连接失败/白名单拒绝时没有 —— 正好用来区分「执行过」
+        cmd_line = str(res.get("cmdLine") or "")
+        if cmd_line:
+            command_trace.record_line(cmd_line, host=str(res.get("host") or host))
         if not res.get("success"):
             return ToolExecutionResult(
                 success=False,

@@ -78,6 +78,10 @@ class ToolExecutionResult(Base):
     redacted: Optional[bool] = None
     # True = 本次没有真正连后端，复用了本会话缓存/同批首个结果（前端与审计据此区分实查与复用）
     cached: Optional[bool] = None
+    # 本次调用真实执行过的 shell 命令（已脱敏，远端带 `host $` 前缀）。
+    # 只有真的拉起了子进程或向远端主机发了命令才会有值；K8s/Prometheus 这类无 shell 的调用恒为空，
+    # 前端据此决定是否渲染命令块 —— 不猜、不合成等价命令。
+    commands: list[str] = Field(default_factory=list)
 
 
 class RiskDecision(Base):

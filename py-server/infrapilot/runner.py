@@ -9,7 +9,19 @@ import re
 import time
 from typing import Any, Optional
 
-from . import compression, db, knowledge, llm, memory, registry, skill_packages, structured, tool_cache, usage
+from . import (
+    command_trace,
+    compression,
+    db,
+    knowledge,
+    llm,
+    memory,
+    registry,
+    skill_packages,
+    structured,
+    tool_cache,
+    usage,
+)
 from .checkpoint import load_checkpoint, save_checkpoint
 from .gateway import execute_tool_call
 from .args_hash import compute_args_hash
@@ -512,7 +524,13 @@ async def _invoke_tool(session_id: str, pending: PendingToolCall) -> ToolExecuti
             raise RuntimeError(f"approval {pending.approvalId} not approved")
         approved_by = approval.get("decided_by")
 
-    return await execute_tool_call(pending, session_id, f"{pending.skill}-skill", approved_by)
+    # 只采集本次调用真实跑过的 shell 命令；缓存命中/无 shell 的调用采集结果为空列表
+    command_trace.begin()
+    result = await execute_tool_call(pending, session_id, f"{pending.skill}-skill", approved_by)
+    commands = command_trace.snapshot()
+    if commands:
+        result = result.model_copy(update={"commands": commands})
+    return result
 
 
 def _record_tool_result(session_id: str, pending: PendingToolCall, result: ToolExecutionResult) -> None:
