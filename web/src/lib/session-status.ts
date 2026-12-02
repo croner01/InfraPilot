@@ -72,3 +72,20 @@ export function sessionGroup(status: SessionStatus): SessionGroup {
   if (status === 'closed') return 'closed'
   return 'active'
 }
+
+/**
+ * 顶栏「待审批」计数。
+ *
+ * 只数真的还停在 `awaiting_approval` 的会话：已结论 / 已关闭的会话即使身上还挂着
+ * `pendingToolCalls`（旧数据，或审批被拒后没清干净），也不该继续提示有待审批 ——
+ * 那张审批卡就算点下去，后端也只会以「会话已结束」拒掉。
+ */
+export function countPendingApprovals(
+  sessions: Array<{ status: SessionStatus; pendingToolCalls?: unknown[] | null }>,
+): number {
+  return sessions.reduce(
+    (count, session) =>
+      session.status === 'awaiting_approval' ? count + (session.pendingToolCalls?.length ?? 0) : count,
+    0,
+  )
+}

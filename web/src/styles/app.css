@@ -771,6 +771,22 @@ body {
   border-bottom: 1px solid rgba(245, 158, 11, 0.35);
 }
 
+/* 已否决：卡片转灰，避免「已拒绝」的审批看起来还在等人处理 */
+.approval-card--rejected {
+  border-color: var(--border-color);
+  box-shadow: none;
+}
+.approval-card--rejected .approval-card__header {
+  background: var(--bg-hover);
+  border-bottom-color: var(--border-color);
+}
+.approval-card--rejected .approval-card__title {
+  color: var(--text-secondary);
+}
+.approval-card--rejected .approval-card__hint {
+  color: var(--accent-danger);
+}
+
 .approval-card__timer {
   margin-left: auto;
   font-size: 12px;

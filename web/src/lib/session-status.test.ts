@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   RUNNING_SESSION_STATUSES,
+  countPendingApprovals,
   sessionGroup,
   sessionIdLabel,
   sessionStateClass,
@@ -61,5 +62,31 @@ describe('sessionGroup', () => {
 
   it('treats closed sessions as archive', () => {
     expect(sessionGroup('closed')).toBe('closed')
+  })
+})
+
+describe('countPendingApprovals', () => {
+  it('counts pending calls of sessions still awaiting approval', () => {
+    expect(
+      countPendingApprovals([
+        { status: 'awaiting_approval', pendingToolCalls: [{}, {}] },
+        // 执行中的会话只是在把调用排进队列，还没到等人审批这一步，不该闪一个「1 待审批」
+        { status: 'executing', pendingToolCalls: [{}] },
+      ]),
+    ).toBe(2)
+  })
+
+  it('ignores pending calls left on a concluded or closed session', () => {
+    // 拒绝审批后会话已收敛，旧数据里残留的待审批不能再算进顶栏
+    expect(
+      countPendingApprovals([
+        { status: 'closed', pendingToolCalls: [{}] },
+        { status: 'concluded', pendingToolCalls: [{}] },
+      ]),
+    ).toBe(0)
+  })
+
+  it('tolerates sessions without a pendingToolCalls field', () => {
+    expect(countPendingApprovals([{ status: 'awaiting_approval' }])).toBe(0)
   })
 })

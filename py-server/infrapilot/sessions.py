@@ -10,6 +10,7 @@ from typing import Callable, Optional
 
 from . import db
 from .bus import bus
+from .checkpoint import abandon_pending_tool_call
 from .models import AgentSession, TimelineEvent
 from .util import new_id, now_iso
 
@@ -22,6 +23,9 @@ _session_user_ids: dict[str, str] = {}
 RUNNING_STATUSES = frozenset(
     {"intake", "planning", "executing", "awaiting_approval", "reflecting", "remediating"}
 )
+
+# 终态：会话不会再自己往下跑，任何「待审批」都没有意义
+TERMINAL_STATUSES = frozenset({"concluded", "closed"})
 
 
 class SessionCancelled(Exception):
@@ -187,13 +191,79 @@ def update_session(session_id: str, mutator: Callable[[AgentSession], None]) -> 
 
 
 def terminate_session(session_id: str) -> Optional[AgentSession]:
+    """把会话收敛到「已关闭」终态。
+
+    终态会话不可能再恢复执行，因此未决工具调用必须一起作废：
+    留在 `pendingToolCalls` 里，顶栏会把这个已经结束的会话一直算成「待审批」，
+    点进去那张审批卡也没有任何实际作用。
+    """
     session = get_session(session_id)
     if session is None:
         return None
     session.status = "closed"
+    session.pendingToolCalls = []
     session.updatedAt = now_iso()
     _persist(session)
+    # 快照里的挂起调用也作废（没有就什么都不做）
+    abandon_pending_tool_call(session_id, "会话已中断，审批未通过，操作未执行")
     return session
+
+
+def settle_rejected_approval(
+    session_id: str, approval_id: str, rejected_by: str, message: Optional[str] = None
+) -> Optional[AgentSession]:
+    """审批被否决后的会话收尾。
+
+    一票否决意味着变更不会执行、也再没有可恢复的轮次：
+    - 摘掉这条未决调用（其余并行待审批不受影响）；
+    - 把会话从「等待审批」拉回终态（已有根因结论的回到「已得出结论」，否则「已关闭」），
+      否则它会永远挂在进行中、顶栏一直提示「待审批」；
+    - 作废 checkpoint 里的挂起调用，避免下一轮开头又把它自动执行一遍。
+    """
+    session = get_session(session_id)
+    if session is None:
+        return None
+    session.pendingToolCalls = [
+        p for p in session.pendingToolCalls if getattr(p, "approvalId", None) != approval_id
+    ]
+    session.status = "concluded" if session.rootCause else "closed"
+    session.updatedAt = now_iso()
+    _persist(session)
+    abandon_pending_tool_call(
+        session_id, message or f"审批被 {rejected_by} 拒绝，操作未执行", approval_id
+    )
+    emit_event(
+        session_id,
+        "status",
+        {
+            "status": session.status,
+            "message": message or f"审批被 {rejected_by} 拒绝，变更未执行",
+            "approvalId": approval_id,
+        },
+    )
+    return session
+
+
+def repair_stale_pending_calls() -> int:
+    """启动期修复：清掉终态会话上残留的未决工具调用。
+
+    旧版本在「中断会话 / 拒绝审批」时只改状态、忘了清 `pendingToolCalls`，
+    结果顶栏的「N 待审批」再也掉不下来（审批卡点了也没用，因为会话已经结束）。
+    这里按「终态会话不该有待审批」这一条不变量扫一遍存量数据，返回修好的会话数。
+    """
+    fixed = 0
+    for row in db.list_all_session_states():
+        try:
+            session = AgentSession.model_validate_json(row["state_json"])
+        except ValueError:
+            continue
+        if session.status not in TERMINAL_STATUSES or not session.pendingToolCalls:
+            continue
+        session.pendingToolCalls = []
+        db.update_session_state(session.id, session.status, session.model_dump_json())
+        _sessions[session.id] = session
+        fixed += 1
+    return fixed
 
 
 def delete_session(session_id: str) -> bool:
@@ -214,6 +284,11 @@ def update_session_title(session_id: str, title: str) -> Optional[AgentSession]:
 
 
 def _persist(session: AgentSession) -> None:
+    # 不变量：终态会话不带着未决审批落库。
+    # 写状态的路径太多（中断、异常收尾、拒绝审批、停滞清扫…），逐处清理漏一个就会
+    # 让顶栏的「待审批」永远掉不下来；在唯一的落库口兜底才靠得住。
+    if session.status not in RUNNING_STATUSES:
+        session.pendingToolCalls = []
     db.upsert_session(
         session.id,
         session.title,

@@ -11,7 +11,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from . import db, settings
+from . import db, sessions, settings
 from .bus import bus
 from .routes.api import api_router
 from .routes.config import config_router
@@ -31,6 +31,14 @@ from . import auth, scheduler, log_shipper
 async def lifespan(app: FastAPI):
     db.init_db()
     auth.ensure_seed_users()
+    # 存量数据修复：旧版本中断/拒绝审批时没清 pendingToolCalls，导致顶栏「待审批」
+    # 永远掉不下来。这种事只能启动时按不变量扫一遍（幂等，修好就是 0）。
+    try:
+        fixed = sessions.repair_stale_pending_calls()
+        if fixed:
+            print(f"[main] 已清理 {fixed} 个终态会话的残留待审批")
+    except Exception as err:  # noqa: BLE001 - 修复失败不应阻断启动
+        print(f"[main] 残留待审批清理失败: {err}")
     # 进程重启会杀掉所有正在跑的轮次，内存里的活动任务随之消失；
     # 启动时先扫一遍，把「状态还在跑但没人跑」的会话收敛掉。
     try:

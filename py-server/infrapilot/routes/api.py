@@ -128,11 +128,16 @@ async def cancel_session(session_id: str) -> dict[str, Any]:
         return {"ok": True, "interrupted": False, "changed": False, "session": session.model_dump()}
 
     interrupted = sessions.request_cancel(session_id)
-    # 未决审批随中断一起作废，避免取消后审批卡仍能恢复执行
-    for pending in list(session.pendingToolCalls):
-        approval_id = getattr(pending, "approvalId", None)
-        if not approval_id:
-            continue
+    # 未决审批随中断一起作废，避免取消后审批卡仍能恢复执行。
+    # 注意顺序：先收集审批 id（terminate_session 会清空 pendingToolCalls），再收尾状态。
+    pending_approval_ids = [
+        approval_id
+        for approval_id in (
+            getattr(p, "approvalId", None) for p in list(session.pendingToolCalls)
+        )
+        if approval_id
+    ]
+    for approval_id in pending_approval_ids:
         approval = db.get_approval(approval_id)
         if approval and approval["decision"] == "pending":
             db.decide_approval(approval_id, "rejected", "session-canceled")
@@ -513,10 +518,18 @@ async def decide_approval(approval_id: str, payload: dict[str, Any] = Body(defau
         if target is None or target.status not in sessions.RUNNING_STATUSES:
             # 会话已被中断/关闭：审批不再触发恢复执行
             db.decide_approval(approval_id, "rejected", "session-canceled")
+            # 会话已是终态，但可能还残留着这条待审批 —— 一并收干净，顶栏才不会继续计数
+            sessions.settle_rejected_approval(
+                approval["session_id"], approval_id, "session-canceled", "会话已结束，审批自动作废"
+            )
             return {"ok": True, "resumed": False, "pending": False, "decision": "rejected"}
         asyncio.create_task(_safe_resume(approval["session_id"], approval_id))
         return {"ok": True, "resumed": True, "pending": False, "decision": "approved"}
 
+    # 一票否决：操作不会执行，也没有可恢复的轮次 —— 会话当场收敛到终态。
+    # 只把 approvals.decision 改成 rejected 是不够的：会话会永远停在 awaiting_approval，
+    # 未决调用还会被顶栏一直算成「待审批」，点进去也没有任何反应。
+    sessions.settle_rejected_approval(approval["session_id"], approval_id, approved_by)
     return {"ok": True, "resumed": False, "pending": False, "decision": "rejected"}
 
 

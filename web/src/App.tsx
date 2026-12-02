@@ -57,6 +57,7 @@ import { mergeTimeline } from "./lib/timeline.js";
 import { pickApprovalTarget } from "./lib/approval-target.js";
 import {
   RUNNING_SESSION_STATUSES,
+  countPendingApprovals,
   sessionGroup,
   sessionIdLabel,
   sessionStateClass,
@@ -429,11 +430,22 @@ export default function App() {
     }
     const decidedBy = currentUser?.username ?? "demo-user";
     const res = await decideApproval(approvalId, approved, decidedBy, (err) => notify(err.message));
-    if (res?.pending) {
+    if (!res) return;
+    if (res.pending) {
       // 双人审批：票数未凑齐，会话继续等待，提示还差几位
       const need = (res.requiredApprovals ?? 2) - (res.approvedVotes ?? 1);
       notify(`已记录你的批准（${res.approvedVotes}/${res.requiredApprovals}），还需 ${need} 位审批人确认`, "success");
-      void refreshSessions();
+    } else if (res.decision === "rejected") {
+      // 否决即收尾：后端会把会话拉回终态并作废未决调用
+      notify(approved ? "会话已结束，该审批已自动作废（变更未执行）" : "已拒绝，本次变更未执行", "success");
+    }
+    // 决策后必须重新拉会话：顶栏「待审批」与会话状态都来自这份数据。
+    // 之前只在双人审批半票时刷新，于是「拒绝」之后顶栏会一直挂着 1 待审批。
+    void refreshSessions();
+    if (currentId) {
+      const [fresh, evts] = await Promise.all([getSession(currentId), fetchSessionEvents(currentId)]);
+      if (fresh) setSessions((prev) => prev.map((x) => (x.id === fresh.id ? fresh : x)));
+      if (evts) setEvents((prev) => mergeTimeline(evts, prev, currentId));
     }
   };
 
@@ -543,7 +555,27 @@ export default function App() {
   const concludedSessions = filteredSessions.filter((s) => sessionGroup(s.status) === "done");
   const closedSessions = filteredSessions.filter((s) => sessionGroup(s.status) === "closed");
 
-  const pendingApprovals = sessions.reduce((count, session) => count + session.pendingToolCalls.length, 0);
+  // 只数「还在等待审批」的会话：已结论/已关闭的会话即使残留 pendingToolCalls
+  // 也不该继续冒红点（那张审批卡点了也恢复不了执行，后端会直接拒掉）。
+  const pendingApprovals = countPendingApprovals(sessions);
+
+  /**
+   * 每条审批的最终结论（approvalId → approved/rejected）。
+   * 卡片上的本地 `voted` 只管「我点过了」，说不出是批准还是拒绝；拒绝后若还写着
+   * 「已提交，正在执行并回读验证」就是错的。这里从事件流取服务端结论。
+   */
+  const approvalDecisions = useMemo(() => {
+    const decisions = new Map<string, "approved" | "rejected">();
+    for (const event of events) {
+      if (event.type !== "approval_vote") continue;
+      const payload = event.payload || {};
+      const approvalId = String(payload.approvalId ?? "");
+      const decision = payload.decision;
+      if (!approvalId || (decision !== "approved" && decision !== "rejected")) continue;
+      decisions.set(approvalId, decision);
+    }
+    return decisions;
+  }, [events]);
 
   /**
    * 顶栏「待审批」：切到会话页并打开一条待审批会话。
@@ -881,6 +913,7 @@ export default function App() {
                         onApprove={handleApprove}
                         onAlwaysAllow={handleAlwaysAllow}
                         allowlist={sessionAllowlist}
+                        decision={approvalDecisions.get(String(event.payload?.approvalId ?? ""))}
                       />
                     )}
                     chatEndRef={chatEndRef}
@@ -1171,11 +1204,14 @@ function EventCard({
   onApprove,
   onAlwaysAllow,
   allowlist,
+  decision,
 }: {
   event: TimelineEvent;
   onApprove: (id: string, approved: boolean) => void;
   onAlwaysAllow: (skill: string, tool: string) => void;
   allowlist: Set<string>;
+  /** 该审批的最终结论（事件流里的 approval_vote）；未定案时为空 */
+  decision?: "approved" | "rejected";
 }) {
   const p = event.payload || {};
 
@@ -1193,6 +1229,7 @@ function EventCard({
           requiredApprovals={p.requiredApprovals}
           approvedVotes={p.approvedVotes}
           expiresAt={p.expiresAt}
+          decided={decision}
           onApprove={() => onApprove(p.approvalId, true)}
           onReject={() => onApprove(p.approvalId, false)}
           onAlwaysAllow={() => onAlwaysAllow(p.skill, p.tool)}
@@ -1308,6 +1345,7 @@ function ApprovalCard({
   requiredApprovals,
   approvedVotes,
   expiresAt,
+  decided,
   onApprove,
   onReject,
   onAlwaysAllow,
@@ -1323,32 +1361,50 @@ function ApprovalCard({
   requiredApprovals?: number;
   approvedVotes?: number;
   expiresAt?: string;
+  /** 服务端已定案的结论（来自 approval_vote 事件）；未定案时为 undefined */
+  decided?: "approved" | "rejected";
   onApprove: () => void;
   onReject: () => void;
   onAlwaysAllow: () => void;
   allowed?: boolean;
 }) {
   const elapsed = useApprovalElapsed(requestedAt);
-  const [voted, setVoted] = useState(false);
+  // 记录「我投了什么」而不只是「我投过」：拒绝之后还写「正在执行并回读验证」是错的
+  const [localVote, setLocalVote] = useState<"approved" | "rejected" | null>(null);
   const required = requiredApprovals ?? 1;
   const twoPerson = required > 1;
   const votes = approvedVotes ?? 0;
   const expiresIn = useRemainingSeconds(expiresAt);
   // 超过有效期后后端会自动拒绝，按钮置灰避免用户白点
   const expired = expiresIn !== null && expiresIn <= 0;
+  // 服务端结论优先：另一个审批人否决后，我这边也会立刻变成「已拒绝」
+  const settled = decided ?? localVote;
 
   const submit = (approve: boolean) => {
-    setVoted(true);
+    setLocalVote(approve ? "approved" : "rejected");
     if (approve) onApprove();
     else onReject();
   };
 
+  const hint = (() => {
+    if (settled === "rejected") return "已拒绝，本次变更未执行";
+    if (settled === "approved") {
+      return twoPerson ? "已记录你的批准，等待另一位审批人确认" : "已提交，正在执行并回读验证";
+    }
+    if (twoPerson) return `critical 级操作：需 ${required} 名不同审批人分别批准，任一拒绝立即终止`;
+    return "批准后自动执行并回读验证";
+  })();
+
   return (
-    <div className="approval-card">
+    <div className={`approval-card${settled === "rejected" ? " approval-card--rejected" : ""}`}>
       <div className="approval-card__header">
-        <span className="approval-card__icon">🔒</span>
+        <span className="approval-card__icon">{settled === "rejected" ? "⛔" : "🔒"}</span>
         <span className="approval-card__title">
-          {twoPerson ? "需要双人确认 — 高危变更待两名审批人批准" : "需要人工确认 — 变更类操作待审批"}
+          {settled === "rejected"
+            ? "已否决 — 变更未执行"
+            : twoPerson
+              ? "需要双人确认 — 高危变更待两名审批人批准"
+              : "需要人工确认 — 变更类操作待审批"}
         </span>
         <span className={`risk-badge risk-badge--${risk?.level}`}>{risk?.level}</span>
         {twoPerson && (
@@ -1380,21 +1436,19 @@ function ApprovalCard({
         )}
       </div>
       <div className="approval-card__actions">
-        <span className="approval-card__hint">
-          {voted
-            ? twoPerson
-              ? "已记录你的批准，等待另一位审批人确认"
-              : "已提交，正在执行并回读验证"
-            : twoPerson
-              ? `critical 级操作：需 ${required} 名不同审批人分别批准，任一拒绝立即终止`
-              : "批准后自动执行并回读验证"}
-        </span>
+        <span className="approval-card__hint">{hint}</span>
         <span className="composer__spacer" />
-        <button className="btn btn--danger" onClick={() => submit(false)} disabled={voted || expired}>
+        <button className="btn btn--danger" onClick={() => submit(false)} disabled={settled !== null || expired}>
           拒绝
         </button>
-        <button className="btn btn--approve" onClick={() => submit(true)} disabled={voted || expired}>
-          {voted ? "已提交" : twoPerson ? `批准（${votes + 1}/${required}）` : "批准执行"}
+        <button className="btn btn--approve" onClick={() => submit(true)} disabled={settled !== null || expired}>
+          {settled === "rejected"
+            ? "已拒绝"
+            : settled === "approved"
+              ? "已提交"
+              : twoPerson
+                ? `批准（${votes + 1}/${required}）`
+                : "批准执行"}
         </button>
         {risk?.level === "medium" && (
           <button

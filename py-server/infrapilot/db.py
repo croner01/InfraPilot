@@ -348,6 +348,19 @@ def get_session_row(session_id: str) -> Optional[sqlite3.Row]:
     return query_one("SELECT state_json FROM sessions WHERE id = ?", (session_id,))
 
 
+def update_session_state(session_id: str, status: str, state_json: str) -> None:
+    """只改状态快照，不碰 updated_at。
+
+    启动期修数据专用：修的是历史脏字段，不该因此把会话顶到列表最前面。
+    """
+    execute("UPDATE sessions SET status=?, state_json=? WHERE id=?", (status, state_json, session_id))
+
+
+def list_all_session_states() -> list[sqlite3.Row]:
+    """取全部会话的状态快照（不分页）：启动期一致性修复要覆盖所有会话。"""
+    return query_all("SELECT id, status, state_json FROM sessions")
+
+
 # 列表需要「最后一条事件」判断会话是否还在动，用相关子查询一次带出，避免 N+1
 _LAST_EVENT_COLUMNS = (
     "(SELECT timestamp FROM timeline_events e WHERE e.session_id = sessions.id "

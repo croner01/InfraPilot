@@ -16,6 +16,7 @@ from .sessions import (
     emit_event,
     end_turn,
     get_session,
+    terminate_session,
     turn_lock,
     update_session,
 )
@@ -23,8 +24,13 @@ from .skill_packages import select_skills_for_turn, to_skill_doc
 
 
 def _finalize_cancel(session_id: str, message: str) -> None:
-    """中断收尾：状态置为已关闭并补一条 `done`，让前端停止「思考中」并刷新会话。"""
-    update_session(session_id, lambda s: setattr(s, "status", "closed"))
+    """中断收尾：状态置为已关闭并补一条 `done`，让前端停止「思考中」并刷新会话。
+
+    走 `terminate_session` 而不是只改 status：中断后这个会话不会再恢复，
+    未决工具调用（以及 checkpoint 里的挂起调用）必须一起作废，
+    否则顶栏会把它一直算成「待审批」。
+    """
+    terminate_session(session_id)
     emit_event(session_id, "status", {"status": "canceled", "message": message})
     emit_event(session_id, "done", {})
 
@@ -58,7 +64,7 @@ async def _run_turn(session_id: str, checkpoint) -> None:
         # task.cancel() 直接打在 LLM 流式/工具等待上；这里吞掉并收尾，避免会话卡在「执行中」
         _finalize_cancel(session_id, "任务已被用户中断")
     except Exception as err:  # noqa: BLE001 - 致命错误需收尾会话，避免永久卡在执行中
-        update_session(session_id, lambda s: setattr(s, "status", "closed"))
+        terminate_session(session_id)
         emit_event(session_id, "error", {"message": str(err)})
         emit_event(session_id, "done", {})
         raise
