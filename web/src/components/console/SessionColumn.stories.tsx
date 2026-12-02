@@ -29,10 +29,10 @@ type Story = StoryObj<typeof SessionColumn>
 export const Default: Story = {
   args: {
     activeSessions: [make({})],
-    concludedSessions: [
+    endedSessions: [
       make({ id: 's2', title: 'ironic conductor 心跳超时', status: 'concluded', activeSkills: ['openstack'] }),
+      make({ id: 's3', title: 'node-08 磁盘排查', status: 'closed' }),
     ],
-    closedSessions: [make({ id: 's3', title: 'node-08 磁盘排查', status: 'closed' })],
     currentId: 's1',
     search: '',
   },
@@ -41,8 +41,7 @@ export const Default: Story = {
 export const Collapsed: Story = {
   args: {
     activeSessions: [make({})],
-    concludedSessions: [],
-    closedSessions: [],
+    endedSessions: [],
     currentId: 's1',
     search: '',
     collapsed: true,

@@ -21,12 +21,14 @@ const makeSession = (over: Partial<AgentSession>): AgentSession => ({
 })
 
 describe('SessionList', () => {
-  it('splits running, done and archived sessions into three groups', () => {
+  it('keeps running sessions apart and merges concluded + interrupted ones into 已结束', () => {
     render(
       <SessionList
         activeSessions={[makeSession({})]}
-        concludedSessions={[makeSession({ id: 's3', title: '节点网卡链路中断', status: 'concluded' })]}
-        closedSessions={[makeSession({ id: 's2', title: 'node-08 磁盘排查', status: 'closed' })]}
+        endedSessions={[
+          makeSession({ id: 's3', title: '节点网卡链路中断', status: 'concluded' }),
+          makeSession({ id: 's2', title: 'node-08 磁盘排查', status: 'closed' }),
+        ]}
         currentId="s1"
         search=""
         onSearch={() => {}}
@@ -37,19 +39,20 @@ describe('SessionList', () => {
     )
     expect(screen.getByText('order-api 排查')).toBeInTheDocument()
     expect(screen.getByText(/进行中 \(1\)/)).toBeInTheDocument()
-    expect(screen.getByText(/已完成 \(1\)/)).toBeInTheDocument()
-    expect(screen.getByText(/历史会话 \(1\)/)).toBeInTheDocument()
+    expect(screen.getByText(/已结束 \(2\)/)).toBeInTheDocument()
+    // 原来的「历史会话」这一段不再存在
+    expect(screen.queryByText(/历史会话/)).not.toBeInTheDocument()
   })
 
-  it('never counts a concluded session as running', () => {
+  it('tells how many ended sessions produced no conclusion', () => {
     render(
       <SessionList
         activeSessions={[]}
-        concludedSessions={[
-          makeSession({ id: 's1', title: '第一个结论会话', status: 'concluded' }),
-          makeSession({ id: 's2', title: '第二个结论会话', status: 'concluded' }),
+        endedSessions={[
+          makeSession({ id: 's1', title: '有结论的', status: 'concluded' }),
+          makeSession({ id: 's2', title: '被中断的', status: 'closed' }),
+          makeSession({ id: 's3', title: '审批超时的', status: 'closed' }),
         ]}
-        closedSessions={[]}
         currentId={null}
         search=""
         onSearch={() => {}}
@@ -58,17 +61,36 @@ describe('SessionList', () => {
         onTitleSave={() => {}}
       />,
     )
-    expect(screen.getByText(/已完成 \(2\)/)).toBeInTheDocument()
+    expect(screen.getByText(/已结束 \(3\)/)).toBeInTheDocument()
+    expect(screen.getByText(/2 个未出结论/)).toBeInTheDocument()
+  })
+
+  it('drops the hint when every ended session has a conclusion', () => {
+    render(
+      <SessionList
+        activeSessions={[]}
+        endedSessions={[
+          makeSession({ id: 's1', title: '第一个结论会话', status: 'concluded' }),
+          makeSession({ id: 's2', title: '第二个结论会话', status: 'concluded' }),
+        ]}
+        currentId={null}
+        search=""
+        onSearch={() => {}}
+        onSelect={() => {}}
+        onDelete={() => {}}
+        onTitleSave={() => {}}
+      />,
+    )
+    expect(screen.getByText(/已结束 \(2\)/)).toBeInTheDocument()
     expect(screen.queryByText(/进行中/)).not.toBeInTheDocument()
-    expect(screen.queryByText(/历史会话/)).not.toBeInTheDocument()
+    expect(screen.queryByText(/未出结论/)).not.toBeInTheDocument()
   })
 
   it('hides empty groups and explains an empty search result', () => {
     render(
       <SessionList
         activeSessions={[]}
-        concludedSessions={[]}
-        closedSessions={[]}
+        endedSessions={[]}
         currentId={null}
         search="不存在的会话"
         onSearch={() => {}}
@@ -88,8 +110,7 @@ describe('SessionList', () => {
     render(
       <SessionList
         activeSessions={[makeSession({})]}
-        concludedSessions={[]}
-        closedSessions={[]}
+        endedSessions={[]}
         currentId={null}
         search=""
         onSearch={() => {}}

@@ -60,17 +60,26 @@ export function sessionIdLabel(id: string | null | undefined, length = 8): strin
   return `#${raw.slice(0, size)}`
 }
 
-/** 会话清单的三个分组：真正在跑的、已得出结论的、已关闭归档的 */
-export type SessionGroup = 'active' | 'done' | 'closed'
+/** 会话清单的两个分组：真正在跑的、已经结束的 */
+export type SessionGroup = 'active' | 'ended'
 
 /**
- * 状态 → 分组。`concluded` 已经是终态（用户再追问时后端会把 status 置回 executing），
- * 所以它属于「已完成」，不能继续挂在「进行中」里。
+ * 状态 → 分组。
+ *
+ * `concluded`（出了根因结论）和 `closed`（中断 / 异常 / 审批超时，没有结论）都是终态：
+ * 对使用者来说它们都是「这条路已经走完了」，放进同一段按时间排，不必再切一刀。
+ * 两者的差别由条目上的状态胶囊（已得出结论 / 已关闭）表达，段标题再补一句未出结论的条数。
+ *
+ * 注意 `concluded` 并非永久终态 —— 用户再追问时后端会把 status 置回 planning/executing，
+ * 会话会自动回到「进行中」。
  */
 export function sessionGroup(status: SessionStatus): SessionGroup {
-  if (status === 'concluded') return 'done'
-  if (status === 'closed') return 'closed'
-  return 'active'
+  return status === 'concluded' || status === 'closed' ? 'ended' : 'active'
+}
+
+/** 终态里「没出结论就结束」的那部分：用于段标题提示，提醒这类会话没有可读的根因 */
+export function isEndedWithoutConclusion(status: SessionStatus): boolean {
+  return status === 'closed'
 }
 
 /**

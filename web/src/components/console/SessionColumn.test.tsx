@@ -23,8 +23,7 @@ const makeSession = (over: Partial<AgentSession> = {}): AgentSession => ({
 
 const base = {
   activeSessions: [makeSession()],
-  concludedSessions: [],
-  closedSessions: [],
+  endedSessions: [],
   currentId: null as string | null,
   search: '',
   onSearch: () => {},

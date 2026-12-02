@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import {
   RUNNING_SESSION_STATUSES,
   countPendingApprovals,
+  isEndedWithoutConclusion,
   sessionGroup,
   sessionIdLabel,
   sessionStateClass,
@@ -50,8 +51,12 @@ describe('sessionIdLabel', () => {
 })
 
 describe('sessionGroup', () => {
-  it('puts a concluded session in the done group, not the running one', () => {
-    expect(sessionGroup('concluded')).toBe('done')
+  it('merges a concluded session into the ended group', () => {
+    expect(sessionGroup('concluded')).toBe('ended')
+  })
+
+  it('merges an interrupted session into the same ended group', () => {
+    expect(sessionGroup('closed')).toBe('ended')
   })
 
   it('keeps every in-flight status in the running group', () => {
@@ -60,8 +65,15 @@ describe('sessionGroup', () => {
     }
   })
 
-  it('treats closed sessions as archive', () => {
-    expect(sessionGroup('closed')).toBe('closed')
+  it('treats an unknown status as running rather than hiding it', () => {
+    expect(sessionGroup('mystery' as never)).toBe('active')
+  })
+})
+
+describe('isEndedWithoutConclusion', () => {
+  it('flags closed sessions only — a concluded one has a root cause to read', () => {
+    expect(isEndedWithoutConclusion('closed')).toBe(true)
+    expect(isEndedWithoutConclusion('concluded')).toBe(false)
   })
 })
 

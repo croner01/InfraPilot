@@ -4,8 +4,7 @@ import './session-column.css'
 
 interface SessionColumnProps {
   activeSessions: AgentSession[]
-  concludedSessions: AgentSession[]
-  closedSessions: AgentSession[]
+  endedSessions: AgentSession[]
   currentId: string | null
   search: string
   onSearch: (value: string) => void
@@ -25,8 +24,7 @@ interface SessionColumnProps {
  */
 export function SessionColumn({
   activeSessions,
-  concludedSessions,
-  closedSessions,
+  endedSessions,
   currentId,
   search,
   onSearch,
@@ -72,8 +70,7 @@ export function SessionColumn({
       </div>
       <SessionList
         activeSessions={activeSessions}
-        concludedSessions={concludedSessions}
-        closedSessions={closedSessions}
+        endedSessions={endedSessions}
         currentId={currentId}
         search={search}
         onSearch={onSearch}

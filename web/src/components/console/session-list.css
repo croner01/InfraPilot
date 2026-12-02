@@ -28,10 +28,19 @@
   padding: 4px 8px 10px;
 }
 .ui-session-list__group-title {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
   font-size: 11px;
   color: var(--text-3);
   padding: 10px 4px 6px;
   letter-spacing: 0.4px;
+}
+/* 「已结束」段补一句未出结论的条数，代替原来单独一段「历史会话」 */
+.ui-session-list__group-note {
+  font-size: 10px;
+  opacity: 0.72;
+  white-space: nowrap;
 }
 .ui-session-list__empty {
   font-size: 12px;

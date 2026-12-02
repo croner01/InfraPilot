@@ -1,13 +1,17 @@
 import { useState } from 'react'
 import type { AgentSession } from '../../lib/types.js'
 import { formatTime } from '../../lib/format.js'
-import { RUNNING_SESSION_STATUSES, sessionStateClass, sessionStateLabel } from '../../lib/session-status.js'
+import {
+  RUNNING_SESSION_STATUSES,
+  isEndedWithoutConclusion,
+  sessionStateClass,
+  sessionStateLabel,
+} from '../../lib/session-status.js'
 import './session-list.css'
 
 interface SessionListProps {
   activeSessions: AgentSession[]
-  concludedSessions: AgentSession[]
-  closedSessions: AgentSession[]
+  endedSessions: AgentSession[]
   currentId: string | null
   search: string
   onSearch: (value: string) => void
@@ -16,10 +20,18 @@ interface SessionListProps {
   onTitleSave: (id: string, title: string) => void
 }
 
+/**
+ * 「已结束」段里有多少条是没出结论就结束的（用户停止 / 审批拒绝 / 异常 / 审批超时）。
+ * 这些会话点进去没有根因可读，段标题里点一下数量，省得逐条看胶囊。
+ */
+function endedNote(sessions: AgentSession[]): string | undefined {
+  const aborted = sessions.filter((s) => isEndedWithoutConclusion(s.status)).length
+  return aborted > 0 ? `· ${aborted} 个未出结论` : undefined
+}
+
 export function SessionList({
   activeSessions,
-  concludedSessions,
-  closedSessions,
+  endedSessions,
   currentId,
   search,
   onSearch,
@@ -27,10 +39,13 @@ export function SessionList({
   onDelete,
   onTitleSave,
 }: SessionListProps) {
-  const renderGroup = (title: string, sessions: AgentSession[]) => (
+  const renderGroup = (title: string, sessions: AgentSession[], note?: string) => (
     <>
       <div className="ui-session-list__group-title">
-        {title} ({sessions.length})
+        <span>
+          {title} ({sessions.length})
+        </span>
+        {note && <span className="ui-session-list__group-note">{note}</span>}
       </div>
       {sessions.length === 0 && <div className="ui-session-list__empty">暂无会话</div>}
       {sessions.map((session) => (
@@ -57,12 +72,12 @@ export function SessionList({
         />
       </div>
       <div className="ui-session-list__content">
-        {activeSessions.length + concludedSessions.length + closedSessions.length === 0 && (
+        {activeSessions.length + endedSessions.length === 0 && (
           <div className="ui-session-list__empty">{search ? '没有匹配的会话' : '暂无会话'}</div>
         )}
         {activeSessions.length > 0 && renderGroup('进行中', activeSessions)}
-        {concludedSessions.length > 0 && renderGroup('已完成', concludedSessions)}
-        {closedSessions.length > 0 && renderGroup('历史会话', closedSessions)}
+        {endedSessions.length > 0 &&
+          renderGroup('已结束', endedSessions, endedNote(endedSessions))}
       </div>
     </div>
   )

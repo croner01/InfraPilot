@@ -550,10 +550,11 @@ export default function App() {
     s.status.toLowerCase().includes(search.toLowerCase())
   );
 
-  // concluded 是终态，归「已完成」；只有真正在跑的（含等待审批 / 停滞）才算「进行中」
+  // 终态（有结论 / 被中断）统一进「已结束」，段内按更新时间倒序；只有真正在跑的（含等待审批）算「进行中」
   const activeSessions = filteredSessions.filter((s) => sessionGroup(s.status) === "active");
-  const concludedSessions = filteredSessions.filter((s) => sessionGroup(s.status) === "done");
-  const closedSessions = filteredSessions.filter((s) => sessionGroup(s.status) === "closed");
+  const endedSessions = filteredSessions
+    .filter((s) => sessionGroup(s.status) === "ended")
+    .sort((a, b) => (a.updatedAt === b.updatedAt ? 0 : a.updatedAt < b.updatedAt ? 1 : -1));
 
   // 只数「还在等待审批」的会话：已结论/已关闭的会话即使残留 pendingToolCalls
   // 也不该继续冒红点（那张审批卡点了也恢复不了执行，后端会直接拒掉）。
@@ -809,8 +810,7 @@ export default function App() {
         {currentView === "sessions" && (
           <SessionColumn
             activeSessions={activeSessions}
-            concludedSessions={concludedSessions}
-            closedSessions={closedSessions}
+            endedSessions={endedSessions}
             currentId={currentId}
             search={search}
             onSearch={setSearch}
