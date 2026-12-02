@@ -1412,8 +1412,11 @@ function ApprovalCard({
             {votes}/{required} 已批准
           </span>
         )}
-        {requestedAt && <span className="approval-card__timer">已等待 {elapsed} 秒</span>}
-        {expiresIn !== null && (
+        {/* 已定案的审批不再「等待」：计时器停在这里只会误导人以为还轮到自己处理 */}
+        {requestedAt && settled === null && (
+          <span className="approval-card__timer">已等待 {elapsed} 秒</span>
+        )}
+        {expiresIn !== null && settled === null && (
           <span className={`approval-card__timer${expired ? " approval-card__timer--expired" : ""}`}>
             {expired ? "已超时" : `剩余 ${formatRemaining(expiresIn)}`}
           </span>
@@ -1454,7 +1457,8 @@ function ApprovalCard({
           <button
             className="btn btn--sm approval-card__always"
             onClick={onAlwaysAllow}
-            disabled={allowed}
+            // 审批已定案（尤其被否决后会话已收尾）时再放行没有意义，别给一个点了没用的按钮
+            disabled={allowed || settled !== null}
             title="本会话内该工具后续调用免审批（仅 medium 风险）"
           >
             {allowed ? "已在白名单" : "始终允许"}
