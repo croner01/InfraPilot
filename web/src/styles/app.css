@@ -3508,6 +3508,12 @@ body {
   font-size: 13px;
   line-height: 1.5;
   color: var(--text-secondary, rgba(220, 225, 235, 0.72));
+  /* 上游 SKILL.md 的 description 常是一整段触发条件，全展示会让卡片高矮差 3 倍；
+     截到 3 行，完整内容靠 title 悬浮看 */
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
 }
 
 .skill-package-card__meta {

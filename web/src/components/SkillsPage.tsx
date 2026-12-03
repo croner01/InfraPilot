@@ -494,7 +494,9 @@ function SkillPackagesSection({ notify }: { notify: NotifyFn }) {
                         {builtin && <span className="chip chip--builtin">内置</span>}
                       </div>
                       <h3 className="skill-package-card__title">{s.name}</h3>
-                      <p className="skill-package-card__desc">{s.description}</p>
+                      <p className="skill-package-card__desc" title={s.description}>
+                        {s.description}
+                      </p>
                       <div className="skill-package-card__meta">
                         <span>references {s.references.length}</span>
                         <span>scripts {s.scripts.length}</span>
