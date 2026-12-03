@@ -3,6 +3,7 @@
 // ============================================================================
 
 import type { AgentSession, SessionPolicy, TimelineEvent, Alert, LogEntry, ServiceHealth } from "./types.js";
+import { apiErrorMessage } from "./api-error.js";
 
 // 默认走同源 /api，由 vite dev proxy 或 nginx 反代到后端；
 // 跨域部署时可显式设置 VITE_API_HOST 覆盖。
@@ -64,8 +65,9 @@ async function request<T>(path: string, options?: RequestInit, onError?: OnError
     });
     if (!res.ok) {
       if (res.status === 401) clearAuthToken();
-      const text = await res.text().catch(() => "请求失败");
-      const err: ApiError = { message: `${res.status}: ${text}`, status: res.status };
+      const text = await res.text().catch(() => "");
+      // 只展示解析出来的原因，别把 {"error": "..."} 整包贴进 toast
+      const err: ApiError = { message: `${res.status}: ${apiErrorMessage(text)}`, status: res.status };
       onError?.(err);
       return undefined;
     }

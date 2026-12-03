@@ -10,7 +10,7 @@ from typing import Any, Optional
 from fastapi import APIRouter, Body, HTTPException, Request
 from fastapi.responses import Response
 
-from ..skill_installer import install_from_github, list_curated_skills, uninstall_skill
+from ..skill_installer import SkillInstallError, install_from_github, list_curated_skills, uninstall_skill
 from ..skill_packages import skill_store
 from ..skills import drawio
 
@@ -137,8 +137,11 @@ def install_skill(payload: dict[str, Any] = Body(default={})) -> dict[str, Any]:
             }
         )
         return {"ok": True, "name": name}
-    except Exception as err:  # noqa: BLE001
-        raise HTTPException(status_code=400, detail=str(err)) from err
+    except SkillInstallError as err:
+        # 参数问题 400 / 重名 409 / 校验 422 / 环境与网络 5xx：别再把「镜像缺 git」报成 400
+        raise HTTPException(status_code=err.status, detail=str(err)) from err
+    except Exception as err:  # noqa: BLE001 - 未预期异常算服务端错误，不要伪装成参数错误
+        raise HTTPException(status_code=500, detail=f"安装失败：{err}") from err
 
 
 @skills_router.patch("/{name}")

@@ -19,6 +19,13 @@ ENV PYTHONUNBUFFERED=1 \
 
 WORKDIR /app
 
+# git：技能中心「从 GitHub 安装」走 git sparse-checkout（skill_installer.py），
+# slim 基础镜像不带 git —— 缺它时安装会报 [Errno 2] No such file or directory: 'git'。
+# ca-certificates 让 git 能校验 github.com 的 TLS 证书。
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends git ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
+
 # 依赖层单独缓存
 COPY requirements.txt ./requirements.txt
 RUN pip install --no-cache-dir -r requirements.txt
