@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import re
+import shutil
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Optional
@@ -24,6 +25,38 @@ def default_skills_dir() -> Path:
     if os.environ.get("INFRAPILOT_SKILLS_DIR"):
         return Path(os.environ["INFRAPILOT_SKILLS_DIR"]).resolve()
     return Path(__file__).resolve().parent.parent / "skills"
+
+
+def bundled_skills_dir() -> Path:
+    """镜像里随代码发布的内置技能目录（只读层）。"""
+    return Path(__file__).resolve().parent.parent / "skills"
+
+
+def seed_bundled_skills() -> int:
+    """把镜像自带的技能补进可写技能目录，返回补了几个。
+
+    技能目录挪到持久卷（/app/data/skills）之后，从 GitHub 装的技能能活过重新发布；
+    但新镜像新增的内置技能不会自己出现在持久卷里，所以启动时按目录名补齐。
+    已存在的目录一律不动 —— 用户可能改过内容，或刻意禁用了它。
+    """
+    target_root = default_skills_dir()
+    bundle = bundled_skills_dir()
+    if target_root == bundle or not bundle.is_dir():
+        return 0
+    target_root.mkdir(parents=True, exist_ok=True)
+    copied = 0
+    for entry in sorted(bundle.iterdir()):
+        if not entry.is_dir() or entry.name.startswith(".") or not (entry / "SKILL.md").is_file():
+            continue
+        dest = target_root / entry.name
+        if dest.exists():
+            continue
+        try:
+            shutil.copytree(entry, dest)
+            copied += 1
+        except OSError:
+            continue
+    return copied
 
 
 def parse_frontmatter(text: str) -> tuple[dict[str, str], str]:
@@ -122,15 +155,19 @@ class SkillStore:
         self._by_name.clear()
 
         packages = scan_skill_packages()
-        state = {row["name"]: row["enabled"] for row in db.list_skill_rows()}
+        rows = {row["name"]: row for row in db.list_skill_rows()}
         self._embedder.fit([skill_to_text(p) for p in packages])
         for p in packages:
-            enabled = state.get(p.name, 1) == 1
-            pkg = SkillPackage(**{**p.__dict__, "enabled": enabled})
+            row = rows.get(p.name)
+            enabled = (row or {}).get("enabled", 1) == 1
+            # 来源与版本只在 DB 里（安装时写入）：不带出来，前端就无从按集合分组
+            pkg = SkillPackage(
+                **{**p.__dict__, "enabled": enabled, "source": (row or {}).get("source"), "version": (row or {}).get("version")}
+            )
             self._by_name[pkg.name] = pkg
             if enabled:
                 self._index.add(pkg.name, pkg, self._embedder.embed(skill_to_text(pkg)))
-            if p.name not in state:
+            if row is None:
                 db.upsert_skill_row({"name": p.name, "dir": p.dir, "enabled": 1})
         self._initialized = True
 
@@ -149,8 +186,10 @@ class SkillStore:
         self.init()
 
     def set_enabled(self, name: str, enabled: bool) -> None:
-        p = self._by_name.get(name)
-        db.upsert_skill_row({"name": name, "dir": p.dir if p else name, "enabled": 1 if enabled else 0})
+        # 只改 enabled 位：upsert 会把 source/version 覆盖成 NULL，
+        # 那样「已安装技能」按集合分组就丢了来源，技能市场也认不出它来自哪个仓库。
+        if self._by_name.get(name) is None:
+            raise ValueError(f"技能 {name} 未安装")
         db.set_skill_enabled_row(name, enabled)
         self.refresh()
 

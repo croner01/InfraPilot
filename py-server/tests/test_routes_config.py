@@ -111,7 +111,21 @@ def test_skills_list_and_curated(client):
     skills = client.get("/api/skills").json()["skills"]
     assert isinstance(skills, list)
     curated = client.get("/api/skills/curated").json()["skills"]
-    assert any(s["name"] == "ceph-rbd-108" for s in curated)
+    # 扁平结构保持兼容（前端 chip 在用），内容来自集合目录的展开
+    assert curated and all({"name", "repo", "path"} <= set(s) for s in curated)
+    assert any(s["repo"] == "anthropics/skills" and s["name"] == "pdf" for s in curated)
+    # 来源与版本要能带出来，否则前端无法按集合分组已安装技能
+    assert all("source" in s and "version" in s for s in skills)
+
+
+def test_skills_market_groups_by_collection(client):
+    collections = client.get("/api/skills/market").json()["collections"]
+    assert collections
+    first = collections[0]
+    assert {"repo", "label", "collectionPath", "skills", "total", "installedCount"} <= set(first)
+    assert first["total"] == len(first["skills"])
+    # 徽标口径：装没装由注册表决定，不看是否被收录进精选清单
+    assert all(isinstance(s["installed"], bool) for s in first["skills"])
 
 
 def test_drawio_generate_and_download(client):

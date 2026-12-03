@@ -34,6 +34,10 @@ spec:
             - configMapRef:
                 name: infrapilot-server-env
           env:
+            # 技能目录放到持久卷上：默认在容器层的 /app/skills，重新发布镜像就全丢。
+            # 内置技能由启动时的 seed_bundled_skills() 从镜像 /app/skills 补进来。
+            - name: INFRAPILOT_SKILLS_DIR
+              value: /app/data/skills
             - name: GSK_API_KEY
               valueFrom:
                 secretKeyRef:

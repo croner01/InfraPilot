@@ -24,13 +24,21 @@ from .routes.mcp import mcp_router
 from .routes.eval import eval_router
 from .routes.artifacts import artifacts_router
 from .routes.a2a import a2a_router, well_known_router
-from . import auth, scheduler, log_shipper
+from . import auth, scheduler, log_shipper, skill_packages
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     db.init_db()
     auth.ensure_seed_users()
+    # 技能目录在持久卷上（/app/data/skills），新镜像自带的内置技能需要补进去；
+    # 已存在的目录不动，免得覆盖用户改过的内容。
+    try:
+        seeded = skill_packages.seed_bundled_skills()
+        if seeded:
+            print(f"[main] 已从镜像补齐 {seeded} 个内置技能")
+    except Exception as err:  # noqa: BLE001 - 补齐失败不影响已有技能
+        print(f"[main] 内置技能补齐失败: {err}")
     # 存量数据修复：旧版本中断/拒绝审批时没清 pendingToolCalls，导致顶栏「待审批」
     # 永远掉不下来。这种事只能启动时按不变量扫一遍（幂等，修好就是 0）。
     try:

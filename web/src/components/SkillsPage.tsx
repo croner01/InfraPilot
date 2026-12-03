@@ -5,20 +5,22 @@ import {
   generateFactoryDraft,
   generateDrawioFlowchart,
   installSkill,
-  listCuratedSkills,
   listFactoryPending,
   listFactorySessions,
+  listSkillMarket,
   listSkills,
   rejectFactoryDraft,
   setSkillEnabled,
   uninstallSkill,
-  type CuratedSkill,
   type FactoryDraft,
   type FactorySession,
   type LogRelation,
+  type MarketCollection,
+  type SkillInstallResult,
   type SkillPackageInfo,
   downloadDrawioUrl,
 } from "../lib/api.js";
+import { BADGE_LABEL, groupInstalledSkills, marketBadge, parseSkillSource } from "../lib/skill-market.js";
 import { DrawioImageViewer } from "./DrawioImageViewer.js";
 
 type NotifyFn = (msg: string, type?: "error" | "success") => void;
@@ -68,62 +70,53 @@ export function SkillsPage({ notify }: SkillsPageProps) {
 
 /* ================= 技能市场 ================= */
 
-/** 开源技能生态索引（前端演示；后端可扩展远程索引源） */
-const ECO_SOURCES: Array<{
-  repo: string;
-  label: string;
-  desc: string;
-  skills: Array<{ path: string; name: string; description: string }>;
-}> = [
-  {
-    repo: "anthropics/skills",
-    label: "anthropics/skills",
-    desc: "Anthropic 官方技能仓库",
-    skills: [
-      { path: "skills/pdf", name: "pdf", description: "PDF 阅读与文本抽取，报告归档场景" },
-      { path: "skills/docx", name: "docx", description: "Word 文档生成，诊断报告导出" },
-      { path: "skills/xlsx", name: "xlsx", description: "Excel 表格处理，指标报表生成" },
-      { path: "skills/pptx", name: "pptx", description: "PPT 生成，复盘汇报材料" },
-    ],
-  },
-  {
-    repo: "openai/skills",
-    label: "openai/skills",
-    desc: "OpenAI 官方实验性技能",
-    skills: [
-      { path: "skills/.experimental/ceph-rbd-108", name: "ceph-rbd-108", description: "Ceph RBD 存储故障排查" },
-      { path: "skills/.experimental/k8s-pending-pod", name: "k8s-pending-pod", description: "K8s Pod Pending 根因排查" },
-    ],
-  },
-];
+type InstallBody = { repo: string; path: string; ref?: string; token?: string };
 
 function SkillMarketSection({ notify }: { notify: NotifyFn }) {
-  const [curated, setCurated] = useState<CuratedSkill[]>([]);
+  const [collections, setCollections] = useState<MarketCollection[]>([]);
+  const [loading, setLoading] = useState(true);
   const [repo, setRepo] = useState("");
   const [skillPath, setSkillPath] = useState("");
   const [ref, setRef] = useState("");
   const [token, setToken] = useState("");
   const [installing, setInstalling] = useState(false);
+  const [installingKey, setInstallingKey] = useState<string | null>(null);
   const [progress, setProgress] = useState<string>("");
 
+  const loadMarket = useCallback(async () => {
+    const res = await listSkillMarket((err) => notify(err.message));
+    if (res) setCollections(res.collections);
+    setLoading(false);
+  }, [notify]);
+
   useEffect(() => {
-    listCuratedSkills((err) => notify(err.message)).then((res) => {
-      if (res) setCurated(res.skills);
-    });
-  }, []);
+    void loadMarket();
+  }, [loadMarket]);
 
   const fill = (r: string, p: string) => {
     setRepo(r);
     setSkillPath(p);
   };
 
-  const handleInstall = async () => {
-    if (!repo.trim() || !skillPath.trim()) {
-      notify("请填写 repo 与 path");
-      return;
+  const reportInstall = (res: SkillInstallResult) => {
+    const names = res.names ?? [res.name];
+    const skipped = res.skipped?.length ?? 0;
+    if (names.length > 1) {
+      const shown = names.slice(0, 5).join("、") + (names.length > 5 ? " 等" : "");
+      notify(
+        `已安装 ${names.length} 个技能：${shown}${skipped ? `（跳过已装 ${skipped} 个）` : ""}，下一轮诊断自动生效`,
+        "success",
+      );
+    } else {
+      notify(`${names[0]} 安装成功${skipped ? `（跳过已装 ${skipped} 个）` : ""}，下一轮诊断自动生效`, "success");
     }
+  };
+
+  /** 一个流程跑完再点下一个：后端是串行 git 操作，并发点击只会互相踩 */
+  const runInstall = async (body: InstallBody, key: string) => {
     setInstalling(true);
-    // 模拟安装阶段提示（真实安装仍走后端 git sparse-checkout）
+    setInstallingKey(key);
+    // 后端不推进度，这里只是避免按钮长时间无反馈
     const steps = ["克隆仓库…", "校验 SKILL.md…", "复制技能文件…", "刷新注册表…"];
     let i = 0;
     setProgress(steps[0]);
@@ -131,20 +124,39 @@ function SkillMarketSection({ notify }: { notify: NotifyFn }) {
       i = Math.min(i + 1, steps.length - 1);
       setProgress(steps[i]);
     }, 400);
-    const res = await installSkill(
-      { repo: repo.trim(), path: skillPath.trim(), ref: ref.trim() || undefined, token: token.trim() || undefined },
-      (err) => notify(err.message),
-    );
+    const res = await installSkill(body, (err) => notify(err.message));
     window.clearInterval(timer);
     setInstalling(false);
+    setInstallingKey(null);
     setProgress("");
-    if (res) {
-      notify(`${res.name} 安装成功，下一轮诊断自动生效`, "success");
-      setRepo("");
-      setSkillPath("");
-      setRef("");
-      setToken("");
+    if (!res) return;
+    reportInstall(res);
+    setRepo("");
+    setSkillPath("");
+    setRef("");
+    setToken("");
+    // 装完重新取市场：徽标必须跟着注册表走
+    await loadMarket();
+  };
+
+  const handleInstall = () => {
+    if (!repo.trim() || !skillPath.trim()) {
+      notify("请填写 repo 与 path");
+      return;
     }
+    void runInstall(
+      {
+        repo: repo.trim(),
+        path: skillPath.trim(),
+        ref: ref.trim() || undefined,
+        token: token.trim() || undefined,
+      },
+      "form",
+    );
+  };
+
+  const installCollection = (col: MarketCollection) => {
+    void runInstall({ repo: col.repo, path: col.collectionPath }, `col:${col.repo}`);
   };
 
   return (
@@ -154,35 +166,84 @@ function SkillMarketSection({ notify }: { notify: NotifyFn }) {
           <div className="skill-card__icon">🛒</div>
           <div>
             <h2 className="skill-card__title">开源技能生态</h2>
-            <p className="skill-card__desc">点击卡片快速填入安装参数；支持任意 GitHub 仓库中的 SKILL.md 技能包。</p>
+            <p className="skill-card__desc">
+              按集合浏览：点卡片填入单个技能，或整集合一次装完。徽标以本机注册表为准，装过就显示「已安装」。
+            </p>
           </div>
         </div>
         <div className="skill-card__body">
-          {ECO_SOURCES.map((src) => (
-            <div key={src.repo} className="eco-source">
-              <div className="eco-source__head">
-                <span className="eco-source__repo">{src.label}</span>
-                <span className="eco-source__desc">{src.desc}</span>
+          {loading && <div className="empty-hint">加载技能市场…</div>}
+          {!loading && collections.length === 0 && (
+            <div className="empty-hint">精选目录为空，可直接在下方表单填写 repo / path 安装。</div>
+          )}
+          {collections.map((col) => {
+            const allInstalled = col.total > 0 && col.installedCount === col.total;
+            const busy = installingKey === `col:${col.repo}`;
+            return (
+              <div key={col.repo} className="eco-source">
+                <div className="eco-source__head">
+                  <div className="eco-source__title">
+                    <span className="eco-source__repo">{col.label}</span>
+                    <span className="eco-source__desc">{col.description}</span>
+                  </div>
+                  <div className="eco-source__side">
+                    <span className="eco-source__stat">
+                      已装 {col.installedCount}/{col.total}
+                    </span>
+                    <button
+                      className="btn btn--sm"
+                      disabled={installing || allInstalled}
+                      onClick={() => installCollection(col)}
+                      title={
+                        allInstalled
+                          ? "该集合的技能都已安装"
+                          : `安装 ${col.collectionPath} 下的全部技能（服务端按实际目录发现，可能多于本列表）`
+                      }
+                    >
+                      {busy ? "安装中…" : allInstalled ? "已全部安装" : col.installedCount > 0 ? "补齐集合" : "安装整个集合"}
+                    </button>
+                  </div>
+                </div>
+                <div className="eco-grid">
+                  {col.skills.map((s) => {
+                    const badge = marketBadge(s);
+                    const fromOtherRepo =
+                      s.installed && s.source && parseSkillSource(s.source).kind === "github"
+                        ? (parseSkillSource(s.source) as { repo: string }).repo
+                        : null;
+                    return (
+                      <button
+                        key={s.path}
+                        type="button"
+                        className={`eco-card${s.installed ? " eco-card--installed" : ""}`}
+                        onClick={() =>
+                          s.installed
+                            ? notify(`${s.name} 已安装，在「已安装技能」里启停或卸载`)
+                            : fill(col.repo, s.path)
+                        }
+                        title={
+                          s.installed
+                            ? `已安装${fromOtherRepo ? `（来自 ${fromOtherRepo}）` : ""}，管理请到「已安装技能」`
+                            : "点击填入安装表单"
+                        }
+                      >
+                        <div className="eco-card__top">
+                          <span className="eco-card__name">{s.name}</span>
+                          <span className={`tag${badge === "available" ? " tag--accent" : badge === "disabled" ? " tag--muted" : " tag--ok"}`}>
+                            {BADGE_LABEL[badge]}
+                          </span>
+                        </div>
+                        <p className="eco-card__desc">{s.description}</p>
+                        <code className="eco-card__path">{s.path}</code>
+                      </button>
+                    );
+                  })}
+                </div>
               </div>
-              <div className="eco-grid">
-                {src.skills.map((s) => {
-                  const installed = curated.some((c) => c.repo === src.repo && c.path === s.path);
-                  return (
-                    <div key={s.path} className="eco-card" onClick={() => fill(src.repo, s.path)} title="点击填入安装表单">
-                      <div className="eco-card__top">
-                        <span className="eco-card__name">{s.name}</span>
-                        {installed ? <span className="tag">已收录</span> : <span className="tag tag--accent">可安装</span>}
-                      </div>
-                      <p className="eco-card__desc">{s.description}</p>
-                      <code className="eco-card__path">{s.path}</code>
-                    </div>
-                  );
-                })}
-              </div>
-            </div>
-          ))}
+            );
+          })}
           <div className="settings-hint">
-            需要更多来源？直接在下方表单填写 <code>repo / path</code> 安装社区技能；安全扫描与签名校验为规划能力。
+            需要更多来源？直接在下方表单填写 <code>repo / path</code> 安装社区技能；path 指向集合目录时会安装该目录下的全部技能。
           </div>
         </div>
       </section>
@@ -196,19 +257,10 @@ function SkillMarketSection({ notify }: { notify: NotifyFn }) {
           </div>
         </div>
         <div className="skill-card__body">
-          {curated.length > 0 && (
-            <div className="curated-list">
-              {curated.map((c) => (
-                <button key={`${c.repo}/${c.path}`} className="curated-chip" onClick={() => fill(c.repo, c.path)} title={c.description}>
-                  {c.name}
-                </button>
-              ))}
-            </div>
-          )}
           <div className="install-form">
             <div className="install-form__row">
               <input className="input" placeholder="repo，如 anthropics/skills" value={repo} onChange={(e) => setRepo(e.target.value)} />
-              <input className="input" placeholder="path，如 skills/pdf" value={skillPath} onChange={(e) => setSkillPath(e.target.value)} />
+              <input className="input" placeholder="path，如 skills/pdf 或集合目录 skills" value={skillPath} onChange={(e) => setSkillPath(e.target.value)} />
             </div>
             <div className="install-form__row">
               <input className="input" placeholder="ref（可选，默认 main）" value={ref} onChange={(e) => setRef(e.target.value)} />
@@ -404,6 +456,8 @@ function SkillPackagesSection({ notify }: { notify: NotifyFn }) {
   };
 
   const enabledCount = skills.filter((s) => s.enabled).length;
+  // 按来源集合分组（GitHub 仓库 / 本地安装 / 内置技能），一眼看出「哪一组装进来的」
+  const groups = groupInstalledSkills(skills);
 
   return (
     <section className="skill-card skill-packages">
@@ -412,7 +466,7 @@ function SkillPackagesSection({ notify }: { notify: NotifyFn }) {
         <div>
           <h2 className="skill-card__title">已安装技能包</h2>
           <p className="skill-card__desc">
-            共 {skills.length} 个，启用 {enabledCount} 个。诊断时按相关性自动召回并注入指令。
+            共 {skills.length} 个、{groups.length} 个集合，启用 {enabledCount} 个。诊断时按相关性自动召回并注入指令。
           </p>
         </div>
       </div>
@@ -422,38 +476,48 @@ function SkillPackagesSection({ notify }: { notify: NotifyFn }) {
         ) : skills.length === 0 ? (
           <div className="empty-hint">暂无已安装技能包，可在「技能市场」安装。</div>
         ) : (
-          <div className="skill-package-grid">
-            {skills.map((s) => {
-              const builtin = s.name.startsWith("sre-");
-              return (
-                <div key={s.name} className={`skill-package-card${s.enabled ? "" : " skill-package-card--disabled"}`}>
-                  <div className="skill-package-card__header">
-                    <span className="chip">{s.enabled ? "启用" : "禁用"}</span>
-                    {builtin && <span className="chip chip--builtin">内置</span>}
-                  </div>
-                  <h3 className="skill-package-card__title">{s.name}</h3>
-                  <p className="skill-package-card__desc">{s.description}</p>
-                  <div className="skill-package-card__meta">
-                    <span>references {s.references.length}</span>
-                    <span>scripts {s.scripts.length}</span>
-                    {s.version && <span>{s.version}</span>}
-                  </div>
-                  <div className="skill-package-card__actions">
-                    <label className="toggle">
-                      <input type="checkbox" checked={s.enabled} disabled={busy === s.name} onChange={() => handleToggle(s)} />
-                      <span className="toggle__track" />
-                      <span className="toggle__label">{s.enabled ? "启用" : "禁用"}</span>
-                    </label>
-                    {!builtin && (
-                      <button className="btn btn--sm btn--danger-ghost" disabled={busy === s.name} onClick={() => handleUninstall(s)}>
-                        卸载
-                      </button>
-                    )}
-                  </div>
-                </div>
-              );
-            })}
-          </div>
+          groups.map((group) => (
+            <div key={group.key} className="skill-group">
+              <div className="skill-group__head">
+                <span className="skill-group__title">{group.title}</span>
+                <span className="skill-group__meta">
+                  {group.skills.length} 个 · 启用 {group.skills.filter((s) => s.enabled).length} 个
+                </span>
+              </div>
+              <div className="skill-package-grid">
+                {group.skills.map((s) => {
+                  const builtin = s.name.startsWith("sre-");
+                  return (
+                    <div key={s.name} className={`skill-package-card${s.enabled ? "" : " skill-package-card--disabled"}`}>
+                      <div className="skill-package-card__header">
+                        <span className="chip">{s.enabled ? "启用" : "禁用"}</span>
+                        {builtin && <span className="chip chip--builtin">内置</span>}
+                      </div>
+                      <h3 className="skill-package-card__title">{s.name}</h3>
+                      <p className="skill-package-card__desc">{s.description}</p>
+                      <div className="skill-package-card__meta">
+                        <span>references {s.references.length}</span>
+                        <span>scripts {s.scripts.length}</span>
+                        {s.version && <span>{s.version}</span>}
+                      </div>
+                      <div className="skill-package-card__actions">
+                        <label className="toggle">
+                          <input type="checkbox" checked={s.enabled} disabled={busy === s.name} onChange={() => handleToggle(s)} />
+                          <span className="toggle__track" />
+                          <span className="toggle__label">{s.enabled ? "启用" : "禁用"}</span>
+                        </label>
+                        {!builtin && (
+                          <button className="btn btn--sm btn--danger-ghost" disabled={busy === s.name} onClick={() => handleUninstall(s)}>
+                            卸载
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          ))
         )}
       </div>
     </section>

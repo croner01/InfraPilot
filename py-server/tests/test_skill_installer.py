@@ -102,7 +102,8 @@ def test_token_never_leaks_through_git_output(monkeypatch, skills_dir):
     assert "***" in str(exc.value)
 
 
-def test_umbrella_directory_points_at_a_real_skill_path(monkeypatch, skills_dir):
+def test_umbrella_directory_installs_every_sub_skill(monkeypatch, skills_dir):
+    """集合目录（本身没有 SKILL.md）→ 装里面所有技能，而不是报错让人挑。"""
     monkeypatch.setattr(
         si,
         "_run_git",
@@ -110,6 +111,65 @@ def test_umbrella_directory_points_at_a_real_skill_path(monkeypatch, skills_dir)
             {
                 "skills/engineering/README.md": "集合目录",
                 "skills/engineering/code-review/SKILL.md": "---\nname: code-review\ndescription: 代码评审\n---\n",
+                "skills/engineering/diagnosing-bugs/SKILL.md": "---\nname: diagnosing-bugs\ndescription: 缺陷定位\n---\n",
+            }
+        ),
+    )
+    monkeypatch.setattr(si.db, "upsert_skill_row", lambda row: None)
+    monkeypatch.setattr(si.skill_store, "refresh", lambda: None)
+
+    result = si.install_from_github({"repo": "mattpocock/skills", "path": "skills/engineering"})
+
+    assert result["collection"] is True
+    assert result["names"] == ["code-review", "diagnosing-bugs"]
+    assert result["name"] == "code-review"
+    assert result["skipped"] == []
+    assert (skills_dir / "code-review" / "SKILL.md").exists()
+    assert (skills_dir / "diagnosing-bugs" / "SKILL.md").exists()
+
+
+def test_directory_without_any_skill_md_still_explains_the_structure(monkeypatch, skills_dir):
+    monkeypatch.setattr(si, "_run_git", _fake_clone({"skills/engineering/README.md": "只有说明"}))
+
+    with pytest.raises(si.SkillInstallError) as exc:
+        si.install_from_github({"repo": "mattpocock/skills", "path": "skills/engineering"})
+
+    assert exc.value.status == 400
+    assert "没有 SKILL.md" in str(exc.value)
+
+
+def test_collection_skips_skills_that_are_already_installed(monkeypatch, skills_dir):
+    (skills_dir / "code-review").mkdir()
+    monkeypatch.setattr(
+        si,
+        "_run_git",
+        _fake_clone(
+            {
+                "skills/engineering/code-review/SKILL.md": "---\nname: code-review\ndescription: 代码评审\n---\n",
+                "skills/engineering/diagnosing-bugs/SKILL.md": "---\nname: diagnosing-bugs\ndescription: 缺陷定位\n---\n",
+            }
+        ),
+    )
+    monkeypatch.setattr(si.db, "upsert_skill_row", lambda row: None)
+    monkeypatch.setattr(si.skill_store, "refresh", lambda: None)
+
+    result = si.install_from_github({"repo": "mattpocock/skills", "path": "skills/engineering"})
+
+    # 幂等：已装的跳过并回报，不能整个集合都装不上
+    assert result["names"] == ["diagnosing-bugs"]
+    assert result["skipped"] == ["code-review"]
+
+
+def test_collection_with_everything_installed_is_a_conflict(monkeypatch, skills_dir):
+    (skills_dir / "code-review").mkdir()
+    (skills_dir / "diagnosing-bugs").mkdir()
+    monkeypatch.setattr(
+        si,
+        "_run_git",
+        _fake_clone(
+            {
+                "skills/engineering/code-review/SKILL.md": "---\nname: code-review\ndescription: 代码评审\n---\n",
+                "skills/engineering/diagnosing-bugs/SKILL.md": "---\nname: diagnosing-bugs\ndescription: 缺陷定位\n---\n",
             }
         ),
     )
@@ -117,9 +177,52 @@ def test_umbrella_directory_points_at_a_real_skill_path(monkeypatch, skills_dir)
     with pytest.raises(si.SkillInstallError) as exc:
         si.install_from_github({"repo": "mattpocock/skills", "path": "skills/engineering"})
 
-    message = str(exc.value)
-    assert "没有 SKILL.md" in message
-    assert "skills/engineering/code-review" in message
+    assert exc.value.status == 409
+    assert "都已安装" in str(exc.value)
+
+
+def test_collection_with_a_broken_package_installs_nothing(monkeypatch, skills_dir):
+    monkeypatch.setattr(
+        si,
+        "_run_git",
+        _fake_clone(
+            {
+                "skills/engineering/code-review/SKILL.md": "---\nname: code-review\ndescription: 代码评审\n---\n",
+                "skills/engineering/broken/SKILL.md": "---\nname: something-else\ndescription: d\n---\n",
+            }
+        ),
+    )
+    monkeypatch.setattr(si.db, "upsert_skill_row", lambda row: None)
+    monkeypatch.setattr(si.skill_store, "refresh", lambda: None)
+
+    with pytest.raises(si.SkillInstallError) as exc:
+        si.install_from_github({"repo": "mattpocock/skills", "path": "skills/engineering"})
+
+    assert exc.value.status == 422
+    assert "broken" in str(exc.value)
+    # 整体不落盘：不能留下装一半的集合
+    assert not (skills_dir / "code-review").exists()
+    assert not (skills_dir / "broken").exists()
+
+
+def test_collection_over_the_cap_is_rejected(monkeypatch, skills_dir):
+    monkeypatch.setattr(si, "_MAX_COLLECTION", 1)
+    monkeypatch.setattr(
+        si,
+        "_run_git",
+        _fake_clone(
+            {
+                "skills/many/a/SKILL.md": "---\nname: a\ndescription: d\n---\n",
+                "skills/many/b/SKILL.md": "---\nname: b\ndescription: d\n---\n",
+            }
+        ),
+    )
+
+    with pytest.raises(si.SkillInstallError) as exc:
+        si.install_from_github({"repo": "a/b", "path": "skills/many"})
+
+    assert exc.value.status == 422
+    assert "上限" in str(exc.value)
 
 
 def test_installs_a_valid_skill_package(monkeypatch, skills_dir):
@@ -131,9 +234,10 @@ def test_installs_a_valid_skill_package(monkeypatch, skills_dir):
     monkeypatch.setattr(si.db, "upsert_skill_row", lambda row: None)
     monkeypatch.setattr(si.skill_store, "refresh", lambda: None)
 
-    name = si.install_from_github({"repo": "mattpocock/skills", "path": "skills/engineering/code-review"})
+    result = si.install_from_github({"repo": "mattpocock/skills", "path": "skills/engineering/code-review"})
 
-    assert name == "code-review"
+    assert result["name"] == "code-review"
+    assert result["collection"] is False
     assert (skills_dir / "code-review" / "SKILL.md").exists()
 
 
@@ -159,3 +263,71 @@ def test_invalid_package_is_rolled_back(monkeypatch, skills_dir):
 
     assert exc.value.status == 422
     assert not (skills_dir / "code-review").exists()
+
+
+def test_market_reports_real_installation_state(monkeypatch):
+    """徽标必须看注册表，而不是「有没有被写进精选 JSON」。
+
+    线上就栽在这里：从 GitHub 装好的 docx/xlsx/pptx 全显示「可安装」，
+    而清单里有、实际没装的 openai 技能显示「已收录」。
+    """
+    monkeypatch.setattr(
+        si,
+        "_load_catalog",
+        lambda: [
+            {
+                "repo": "anthropics/skills",
+                "label": "anthropics/skills",
+                "description": "",
+                "collectionPath": "skills",
+                "skills": [
+                    {"name": "pdf", "path": "skills/pdf", "description": ""},
+                    {"name": "docx", "path": "skills/docx", "description": ""},
+                ],
+            }
+        ],
+    )
+    monkeypatch.setattr(
+        si.db,
+        "list_skill_rows",
+        lambda: [
+            {"name": "docx", "enabled": 1, "source": "github:anthropics/skills:skills/docx", "version": "main"},
+        ],
+    )
+
+    market = si.list_market()
+    collection = market[0]
+
+    assert collection["total"] == 2
+    assert collection["installedCount"] == 1
+    by_name = {s["name"]: s for s in collection["skills"]}
+    assert by_name["docx"]["installed"] is True
+    assert by_name["docx"]["enabled"] is True
+    assert by_name["docx"]["source"] == "github:anthropics/skills:skills/docx"
+    assert by_name["pdf"]["installed"] is False
+
+
+def test_curated_flat_list_keeps_the_old_shape():
+    for item in si.list_curated_skills():
+        assert {"name", "path", "description", "repo"} <= set(item)
+
+
+def test_seed_bundled_skills_only_fills_the_gaps(tmp_path, monkeypatch):
+    from infrapilot import skill_packages as sp
+
+    target = tmp_path / "data-skills"
+    bundle = tmp_path / "image-skills"
+    for name in ("sre-builtin", "ceph-rbd-108"):
+        (bundle / name).mkdir(parents=True)
+        (bundle / name / "SKILL.md").write_text(f"---\nname: {name}\ndescription: d\n---\n", encoding="utf-8")
+    (target / "sre-builtin").mkdir(parents=True)
+    (target / "sre-builtin" / "SKILL.md").write_text("---\nname: sre-builtin\ndescription: 改过\n---\n", encoding="utf-8")
+
+    monkeypatch.setattr(sp, "default_skills_dir", lambda: target)
+    monkeypatch.setattr(sp, "bundled_skills_dir", lambda: bundle)
+
+    assert sp.seed_bundled_skills() == 1
+    assert (target / "ceph-rbd-108" / "SKILL.md").exists()
+    # 已存在的不能被镜像版本覆盖（用户可能改过）
+    assert "改过" in (target / "sre-builtin" / "SKILL.md").read_text(encoding="utf-8")
+    assert sp.seed_bundled_skills() == 0

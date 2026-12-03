@@ -10,7 +10,13 @@ from typing import Any, Optional
 from fastapi import APIRouter, Body, HTTPException, Request
 from fastapi.responses import Response
 
-from ..skill_installer import SkillInstallError, install_from_github, list_curated_skills, uninstall_skill
+from ..skill_installer import (
+    SkillInstallError,
+    install_from_github,
+    list_curated_skills,
+    list_market,
+    uninstall_skill,
+)
 from ..skill_packages import skill_store
 from ..skills import drawio
 
@@ -122,13 +128,22 @@ def curated_skills() -> dict[str, Any]:
     return {"skills": list_curated_skills()}
 
 
+@skills_router.get("/market")
+def skill_market() -> dict[str, Any]:
+    """按集合分组的技能市场，附带每个技能的真实安装态。"""
+    try:
+        return {"collections": list_market()}
+    except Exception as err:  # noqa: BLE001
+        raise HTTPException(status_code=500, detail=str(err)) from err
+
+
 @skills_router.post("/install")
 def install_skill(payload: dict[str, Any] = Body(default={})) -> dict[str, Any]:
     body = payload or {}
     if not body.get("repo") or not body.get("path"):
         raise HTTPException(status_code=400, detail="repo 与 path 必填")
     try:
-        name = install_from_github(
+        result = install_from_github(
             {
                 "repo": str(body["repo"]),
                 "path": str(body["path"]),
@@ -136,7 +151,8 @@ def install_skill(payload: dict[str, Any] = Body(default={})) -> dict[str, Any]:
                 "token": str(body["token"]) if body.get("token") else None,
             }
         )
-        return {"ok": True, "name": name}
+        # names 可能有多个（整集合安装）；name 保留单装的第一个，兼容老调用方
+        return {"ok": True, **result}
     except SkillInstallError as err:
         # 参数问题 400 / 重名 409 / 校验 422 / 环境与网络 5xx：别再把「镜像缺 git」报成 400
         raise HTTPException(status_code=err.status, detail=str(err)) from err

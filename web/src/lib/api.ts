@@ -857,6 +857,37 @@ export interface CuratedSkill {
   description: string;
 }
 
+/** 市场里的一个技能：`installed` 来自服务端注册表，不是「有没有被收录」 */
+export interface MarketSkill {
+  name: string;
+  path: string;
+  description: string;
+  installed: boolean;
+  enabled: boolean;
+  source?: string | null;
+}
+
+/** 一个技能集合（GitHub 仓库的一层目录），可整集合安装 */
+export interface MarketCollection {
+  repo: string;
+  label: string;
+  description: string;
+  collectionPath: string;
+  skills: MarketSkill[];
+  total: number;
+  installedCount: number;
+}
+
+export interface SkillInstallResult {
+  ok: boolean;
+  name: string;
+  /** 整集合安装时可能装了多个 */
+  names?: string[];
+  collection?: boolean;
+  /** 集合里已装过、这次跳过的 */
+  skipped?: string[];
+}
+
 export function listSkills(onError?: OnError) {
   return request<{ skills: SkillPackageInfo[] }>("/skills", undefined, onError);
 }
@@ -865,11 +896,15 @@ export function listCuratedSkills(onError?: OnError) {
   return request<{ skills: CuratedSkill[] }>("/skills/curated", undefined, onError);
 }
 
+export function listSkillMarket(onError?: OnError) {
+  return request<{ collections: MarketCollection[] }>("/skills/market", undefined, onError);
+}
+
 export function installSkill(
   body: { repo: string; path: string; ref?: string; token?: string },
   onError?: OnError
 ) {
-  return request<{ ok: boolean; name: string }>("/skills/install", {
+  return request<SkillInstallResult>("/skills/install", {
     method: "POST",
     body: JSON.stringify(body),
   }, onError);

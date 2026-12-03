@@ -56,7 +56,7 @@ npm run dev          # http://localhost:5173
 ```
 
 > 后端数据目录默认 `py-server/data`（`INFRAPILOT_DATA_DIR` 可覆盖）；
-> SKILL.md 技能包默认取 `py-server/skills`（`INFRAPILOT_SKILLS_DIR` 可覆盖）。
+> SKILL.md 技能包默认取 `py-server/skills`（`INFRAPILOT_SKILLS_DIR` 可覆盖）；集群部署时清单把它指到持久卷 `/app/data/skills`，否则从技能中心装的技能会随镜像重新发布一起丢失。镜像自带的内置技能由启动时的 `seed_bundled_skills()` 按目录名补齐，已存在的不覆盖。
 
 前端 dev server 已配置代理，所有 `/api` 与 `/ws` 请求会转发到 `http://localhost:8787`。
 

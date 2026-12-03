@@ -21,6 +21,9 @@ from .skill_packages import default_skills_dir, load_skill_package, skill_store
 
 _CURATED_PATH = Path(__file__).resolve().parent / "curated-skills.json"
 _GIT_TIMEOUT = 120
+# 一次最多装多少个技能：GitHub 上的集合目录（如 anthropics/skills 的 skills/）动辄几十个，
+# 全量装进来既撑大提示词也容易踩上下文上限，超限就让人挑着装。
+_MAX_COLLECTION = 40
 
 
 class SkillInstallError(RuntimeError):
@@ -31,11 +34,99 @@ class SkillInstallError(RuntimeError):
         self.status = status
 
 
-def list_curated_skills() -> list[dict[str, Any]]:
+def _load_catalog() -> list[dict[str, Any]]:
+    """读取精选目录。兼容两种形态：集合（带 `skills` 数组）与旧的扁平单条。"""
     try:
-        return json.loads(_CURATED_PATH.read_text(encoding="utf-8"))
+        raw = json.loads(_CURATED_PATH.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return []
+    if not isinstance(raw, list):
+        return []
+    collections: list[dict[str, Any]] = []
+    for entry in raw:
+        if not isinstance(entry, dict):
+            continue
+        if isinstance(entry.get("skills"), list):
+            skills = [
+                {
+                    "name": str(s.get("name") or ""),
+                    "path": str(s.get("path") or ""),
+                    "description": str(s.get("description") or ""),
+                }
+                for s in entry["skills"]
+                if isinstance(s, dict) and s.get("name") and s.get("path")
+            ]
+            if not skills:
+                continue
+            collections.append(
+                {
+                    "repo": str(entry.get("repo") or ""),
+                    "label": str(entry.get("label") or entry.get("repo") or ""),
+                    "description": str(entry.get("description") or ""),
+                    # 集合目录：一键装整个集合时把它交给安装器，由它自己发现子技能
+                    "collectionPath": str(entry.get("collectionPath") or Path(skills[0]["path"]).parent.as_posix()),
+                    "skills": skills,
+                }
+            )
+        elif entry.get("name") and entry.get("path"):
+            # 旧格式：一条一个技能，包成一个单技能集合，前端不必区分两套结构
+            collections.append(
+                {
+                    "repo": str(entry.get("repo") or ""),
+                    "label": str(entry.get("repo") or ""),
+                    "description": "",
+                    "collectionPath": str(Path(str(entry["path"])).parent.as_posix()),
+                    "skills": [
+                        {
+                            "name": str(entry["name"]),
+                            "path": str(entry["path"]),
+                            "description": str(entry.get("description") or ""),
+                        }
+                    ],
+                }
+            )
+    return collections
+
+
+def list_curated_skills() -> list[dict[str, Any]]:
+    """扁平列表（`/skills/curated` 的历史返回结构，前端 chip 在用）。"""
+    flat: list[dict[str, Any]] = []
+    for col in _load_catalog():
+        for s in col["skills"]:
+            flat.append({**s, "repo": col["repo"]})
+    return flat
+
+
+def list_market() -> list[dict[str, Any]]:
+    """技能市场：集合 + 每个技能的真实安装态（不是「有没有收录进 JSON」）。
+
+    徽标曾经拿精选清单当安装态判断，于是从 GitHub 装好的 docx/xlsx/pptx
+    仍然显示「可安装」，而清单里存在但从没装过的 openai 技能却显示「已收录」。
+    这里改成以本地注册表为准，并带上来处，前端只能照着渲染。
+    """
+    rows = {row["name"]: row for row in db.list_skill_rows()}
+    collections: list[dict[str, Any]] = []
+    for col in _load_catalog():
+        skills = []
+        for s in col["skills"]:
+            row = rows.get(s["name"])
+            skills.append(
+                {
+                    **s,
+                    "installed": row is not None,
+                    "enabled": bool(row and row["enabled"]),
+                    "source": (row or {}).get("source"),
+                }
+            )
+        collections.append(
+            {
+                **col,
+                "skills": skills,
+                "total": len(skills),
+                "installedCount": sum(1 for s in skills if s["installed"]),
+            }
+        )
+    return collections
 
 
 # git stderr 里能识别的失败原因 → 一句人话（命中即止）
@@ -128,7 +219,7 @@ def _explain_git_failure(action: str, output: str, secret: Optional[str] = None)
 
 
 def _missing_skill_md_message(src: Path, sub_path: str) -> str:
-    """目录里没有 SKILL.md 时，把实际结构说出来，并给一条能直接用的 path。"""
+    """目录里没有 SKILL.md、也没有技能子目录时，把实际结构说出来。"""
     try:
         entries = sorted(p.name for p in src.iterdir())
     except OSError:
@@ -136,12 +227,17 @@ def _missing_skill_md_message(src: Path, sub_path: str) -> str:
     dirs = [n for n in entries if not n.startswith(".") and (src / n).is_dir()]
     if not dirs:
         return f"路径 {sub_path} 下没有 SKILL.md，也没有子目录：path 需要指向技能包所在的目录"
-    with_skill = [n for n in dirs if (src / n / "SKILL.md").exists()]
     shown = "、".join(dirs[:5]) + ("…" if len(dirs) > 5 else "")
-    message = f"路径 {sub_path} 是技能集合目录，本身没有 SKILL.md（{len(dirs)} 个子目录：{shown}）"
-    if with_skill:
-        message += f"；可直接安装其中一个，例如 path 填 {sub_path}/{with_skill[0]}"
-    return message
+    return f"路径 {sub_path} 下没有 SKILL.md，{len(dirs)} 个子目录里也没有（{shown}）：path 要指向具体的技能包目录"
+
+
+def _skill_dirs(src: Path) -> list[Path]:
+    """集合目录 → 带 SKILL.md 的一级子目录（技能包的判定标准）。"""
+    try:
+        entries = sorted(src.iterdir(), key=lambda p: p.name)
+    except OSError:
+        return []
+    return [p for p in entries if p.is_dir() and not p.name.startswith(".") and (p / "SKILL.md").is_file()]
 
 
 def copy_skill_into_place(src: str, target: str) -> str:
@@ -157,15 +253,22 @@ def copy_skill_into_place(src: str, target: str) -> str:
     return Path(target).name
 
 
-def install_from_github(opts: dict[str, Any]) -> str:
+def install_from_github(opts: dict[str, Any]) -> dict[str, Any]:
+    """安装单个技能包，或安装整个技能集合。
+
+    path 指向某个技能目录 → 装这一个；path 指向一个「集合目录」（本身没有 SKILL.md，
+    子目录里有）→ 把里面所有技能一起装。集合安装是幂等的：已装过的跳过，
+    全部已装才报 409；任何一个包校验失败则整体不落盘。
+    """
     repo = _clean_repo(str(opts.get("repo") or ""))
     sub_path = _clean_sub_path(str(opts.get("path") or ""))
     ref = str(opts.get("ref") or "").strip() or "main"
     token = str(opts.get("token") or "").strip() or None
 
     dest_name = Path(sub_path).name
-    target = default_skills_dir() / dest_name
-    if target.exists():
+    early_target = default_skills_dir() / dest_name
+    if early_target.exists():
+        # 单个技能目录重名时快速失败，省一次克隆；集合目录很少重名
         raise SkillInstallError(f"技能 {dest_name} 已安装，先卸载或换个目录名", status=409)
 
     tmp = tempfile.mkdtemp(prefix="skill-install-")
@@ -185,21 +288,72 @@ def install_from_github(opts: dict[str, Any]) -> str:
             raise SkillInstallError(
                 f"仓库分支 {ref} 下没有目录 {sub_path}：检查 path 拼写，或换个 ref（分支 / 标签）"
             )
-        if not (src / "SKILL.md").exists():
-            raise SkillInstallError(_missing_skill_md_message(src, sub_path))
 
-        name = copy_skill_into_place(str(src), str(target))
-        db.upsert_skill_row(
-            {
-                "name": dest_name,
-                "dir": str(target),
-                "source": f"github:{repo}:{sub_path}",
-                "version": ref,
-                "enabled": 1,
-            }
-        )
+        if (src / "SKILL.md").is_file():
+            targets = [src]
+            collection = False
+        else:
+            targets = _skill_dirs(src)
+            collection = True
+            if not targets:
+                raise SkillInstallError(_missing_skill_md_message(src, sub_path))
+            if len(targets) > _MAX_COLLECTION:
+                raise SkillInstallError(
+                    f"集合 {sub_path} 下有 {len(targets)} 个技能，超过一次安装上限 {_MAX_COLLECTION} 个："
+                    f"请分开安装，例如 path 填 {sub_path}/{targets[0].name}",
+                    status=422,
+                )
+
+        # 先整体校验再落盘：集合里有一个坏包就全不装，避免留下装一半的集合
+        for item in targets:
+            try:
+                load_skill_package(item)
+            except Exception as err:  # noqa: BLE001
+                raise SkillInstallError(f"技能包 {item.name} 校验失败：{err}", status=422) from err
+
+        names: list[str] = []
+        skipped: list[str] = []
+        created: list[Path] = []
+        try:
+            for item in targets:
+                target = default_skills_dir() / item.name
+                if target.exists():
+                    skipped.append(item.name)
+                    continue
+                child_path = f"{sub_path}/{item.name}" if collection else sub_path
+                copy_skill_into_place(str(item), str(target))
+                created.append(target)
+                db.upsert_skill_row(
+                    {
+                        "name": item.name,
+                        "dir": str(target),
+                        "source": f"github:{repo}:{child_path}",
+                        "version": ref,
+                        "enabled": 1,
+                    }
+                )
+                names.append(item.name)
+        except Exception:
+            for path in created:
+                shutil.rmtree(path, ignore_errors=True)
+            for name in names:
+                db.delete_skill_row(name)
+            raise
+
+        if not names:
+            if collection:
+                raise SkillInstallError(
+                    f"集合 {sub_path} 里的 {len(skipped)} 个技能都已安装，无需重复安装", status=409
+                )
+            raise SkillInstallError(f"技能 {dest_name} 已安装，先卸载或换个目录名", status=409)
+
         skill_store.refresh()
-        return name
+        return {
+            "name": names[0],
+            "names": names,
+            "collection": collection,
+            "skipped": skipped,
+        }
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 
