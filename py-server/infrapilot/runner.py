@@ -23,7 +23,7 @@ from . import (
     tool_cache,
     usage,
 )
-from .checkpoint import load_checkpoint, save_checkpoint
+from .checkpoint import load_checkpoint, repair_tool_replies, save_checkpoint, skipped_tool_message
 from .gateway import execute_tool_call
 from .args_hash import compute_args_hash
 from .hypotheses import build_evidence_chain, link_hypotheses_to_evidence, merge_hypotheses
@@ -841,6 +841,71 @@ async def recall_available_tools(checkpoint: AgentCheckpoint) -> list[ToolDef]:
     return [r.tool for r in registry.recall_tools(query or "", top_k=16)]
 
 
+async def _run_deferred_calls(session_id: str, session: AgentSession, checkpoint: AgentCheckpoint) -> int:
+    """补跑「审批中断时被跳过」的同批调用，返回真正执行的条数。
+
+    模型一次并行发多个 tool_calls 时，只要其中一条要审批，循环就在那里 return，
+    排在它后面的调用连排队的机会都没有（详见 checkpoint.INTERRUPTED_REASON）。
+    恢复后按原顺序处理：无需审批、且未被「只读锁定」挡住的直接执行（照常记证据/审计），
+    需要审批的（一轮只处理一个审批点）补一条明确的「未执行」，让模型决定是否重发。
+    """
+    deferred = checkpoint.deferredToolCalls or []
+    checkpoint.deferredToolCalls = []
+    # 压缩可能已把那条 assistant 消息（连同 tool_calls）压掉，此时再补 tool 结果会变成
+    # 「孤儿 tool 消息」，同样是非法序列 —— 只处理历史里还找得到的调用
+    known = {
+        call.get("id")
+        for message in checkpoint.history
+        for call in (message.get("tool_calls") or [])
+    }
+    ran = 0
+    for tc in deferred:
+        if tc.get("type") != "function" or tc.get("id") not in known:
+            continue
+        fn = tc.get("function") or {}
+        skill, tool = parse_fn_name(fn.get("name") or "")
+        try:
+            args = json.loads(fn.get("arguments") or "{}")
+        except ValueError:
+            args = {}
+
+        risk = classify_risk(skill, tool, args)
+        policy = session_policy(session)
+        locked = policy["scope"] == "readonly" and (
+            risk.level != "readonly" or is_mutating(find_tool(skill, tool))
+        )
+        if locked or risk.requiresApproval:
+            checkpoint.history.append(
+                skipped_tool_message(
+                    tc,
+                    "会话处于「只读锁定」：变更类调用一律拒绝。"
+                    if locked
+                    else "这条调用同样需要人工审批，而一轮只处理一个审批点；请重新发起，审批通过后即可执行。",
+                )
+            )
+            continue
+
+        pending = PendingToolCall(
+            id=tc.get("id") or new_id(), skill=skill, tool=tool, args=args, risk=risk
+        )
+        update_session(session_id, lambda s, p=pending: s.pendingToolCalls.append(p))
+        emit_event(
+            session_id,
+            "tool_call_start",
+            {"toolCallId": pending.id, "skill": skill, "tool": tool, "args": args, "risk": risk.model_dump()},
+        )
+        result, _ = await execute_single_tool_call(session_id, session, pending)
+        checkpoint.history.append(
+            {
+                "role": "tool",
+                "tool_call_id": pending.id,
+                "content": format_tool_result(skill, tool, result),
+            }
+        )
+        ran += 1
+    return ran
+
+
 async def run_agent_step(
     session_id: str, existing_checkpoint: Optional[AgentCheckpoint] = None
 ) -> tuple[AgentCheckpoint, bool]:
@@ -869,6 +934,12 @@ async def run_agent_step(
         save_checkpoint(checkpoint)
         _emit_checkpoint(checkpoint)
 
+    # 审批恢复：同一批里排在审批调用后面、当时被直接跳过的调用，现在补跑
+    if checkpoint.deferredToolCalls:
+        await _run_deferred_calls(session_id, session, checkpoint)
+        save_checkpoint(checkpoint)
+        _emit_checkpoint(checkpoint)
+
     max_iterations = session.maxIterations or 20
 
     while checkpoint.iteration < max_iterations:
@@ -878,6 +949,12 @@ async def run_agent_step(
 
         # P2 上下文压缩：超预算时把较早历史压成一条 system 摘要，保留 system prompt + 最近消息
         if await compression.maybe_compress(session_id, checkpoint):
+            save_checkpoint(checkpoint)
+            _emit_checkpoint(checkpoint)
+
+        # 发请求前的兜底：历史里任何一个 tool_call_id 缺 tool 回复，服务端都会 400
+        # （审批中断 / 用户取消 / 非 function 调用 / 旧版本遗留的断点都会造成缺口）
+        if repair_tool_replies(checkpoint):
             save_checkpoint(checkpoint)
             _emit_checkpoint(checkpoint)
 
@@ -1000,9 +1077,11 @@ async def run_agent_step(
                 save_checkpoint(checkpoint)
                 _emit_checkpoint(checkpoint)
 
-        for tc in collected.toolCalls:
+        for position, tc in enumerate(collected.toolCalls):
             check_cancelled(session_id)
             if tc.get("type") != "function":
+                # 非 function 调用（未来的内置工具等）执行不了，但 tool_call_id 仍必须有结果
+                checkpoint.history.append(skipped_tool_message(tc, "暂不支持该调用类型，未执行。"))
                 continue
             skill, tool = parse_fn_name(tc["function"]["name"])
             try:
@@ -1134,6 +1213,12 @@ async def run_agent_step(
                     )
                     checkpoint.status = "awaiting_approval"
                     checkpoint.pendingToolCall = pending
+                    # 同一批里排在审批点后面的调用：本轮在这里中断，先把它们记下来，
+                    # 审批恢复后补跑（否则这几个 tool_call_id 永远没有 tool 回复，
+                    # 下一次请求会被服务端判成非法消息序列 → 400）
+                    checkpoint.deferredToolCalls = [
+                        call for call in collected.toolCalls[position + 1 :] if call.get("id")
+                    ]
                     save_checkpoint(checkpoint)
                     _emit_checkpoint(checkpoint)
                     return checkpoint, False

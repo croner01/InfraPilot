@@ -233,6 +233,9 @@ class AgentCheckpoint(Base):
     iteration: int = 0
     status: SessionStatus = "planning"
     pendingToolCall: Optional[PendingToolCall] = None
+    # 同一批 tool_calls 里因审批中断而没来得及处理的剩余调用（原始 OpenAI tool_call 结构，
+    # 尚未解析成 PendingToolCall）。恢复时补跑或补一条「未执行」，不能直接丢。
+    deferredToolCalls: list[dict[str, Any]] = Field(default_factory=list)
     lastToolResults: Optional[list[ExecutedToolCall]] = None
     createdAt: str = ""
 
