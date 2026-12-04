@@ -43,6 +43,7 @@ import { AppearanceSection } from "./settings/AppearanceSection.js";
 import { DatabaseSection, PrometheusSection } from "./settings/DataSourcesSection.js";
 import { K8sClusterSection } from "./settings/K8sClusterSection.js";
 import { EvalSection, SchedulesSection, TraceSection } from "./settings/AutomationSections.js";
+import { ExternalMcpSection } from "./settings/ExternalMcpSection.js";
 import type { DatabaseBackend, PrometheusBackend } from "../lib/api.js";
 
 const SECTIONS = [
@@ -353,6 +354,15 @@ export function SettingsPage({
                   </div>
                 </div>
                 <McpConfigPanel config={mcpConfig} onChange={setMcpConfig} notify={notify} />
+                <div className="settings-section__header">
+                  <div>
+                    <h3 className="settings-section__title">接入的外部 MCP 服务器</h3>
+                    <p className="settings-section__desc">
+                      把外部 MCP Server 的工具并进本产品工具面；与上面的「对外提供 MCP」是相反方向。
+                    </p>
+                  </div>
+                </div>
+                <ExternalMcpSection notify={notify} />
               </SectionPane>
 
               <SectionPane id="memory-management" active={activeSection === "memory-management"}>

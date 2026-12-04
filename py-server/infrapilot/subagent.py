@@ -55,7 +55,9 @@ async def run_subagent(
     session = sessions.create_session(title or f"[subagent] {task[:60]}", user_id)
     session.maxIterations = max(1, int(max_iterations))
     if skills:
-        session.activeSkills = list(skills)
+        # 必须写 pinnedSkills：写 activeSkills 会在 build_initial_history 里被本轮选择覆盖掉，
+        # 等于「传了 skills 但不生效」。pinnedSkills 才会被当成显式指定。
+        sessions.update_session(session.id, lambda s: setattr(s, "pinnedSkills", list(skills)))
 
     prompt = _SUBAGENT_PROMPT.format(task=task)
     sessions.emit_event(session.id, "user_message", {"message": prompt, "role": "user", "source": "subagent"})

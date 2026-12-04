@@ -7,12 +7,62 @@ from __future__ import annotations
 
 import json
 import re
+import time
 from typing import Any, Optional
 
 from . import k8s_clusters, skills
 from .models import RiskDecision, ToolDef
 
-ALL_TOOLS: list[ToolDef] = skills.all_tools()
+# 工具面不再在 import 时固定：MCP 服务器的工具可能晚于进程启动才拉到，
+# 沙箱这类按环境开关的模块也会在运行期启停。改成惰性 + 短 TTL 缓存，
+# 既避免每次调用都重建召回索引，又能在刷新后立刻生效。
+_TOOLS_CACHE: Optional[tuple[float, list[ToolDef]]] = None
+_TOOLS_TTL_SECONDS = 5.0
+
+
+def _build_tools() -> list[ToolDef]:
+    tools = skills.all_tools()
+    # 沙箱默认关闭：不开的时候连工具都不该出现在工具面里，
+    # 否则模型会反复去调一个必然失败的工具，白烧几轮上下文。
+    try:
+        from .skills import sandbox
+
+        if not sandbox.is_enabled():
+            tools = [t for t in tools if t.skill != "sandbox"]
+    except Exception:  # noqa: BLE001 - 沙箱模块缺失或导入失败时按未启用处理
+        tools = [t for t in tools if t.skill != "sandbox"]
+    try:
+        from . import mcp_registry
+
+        tools = [*tools, *mcp_registry.tool_defs()]
+    except Exception:  # noqa: BLE001 - MCP 不可用时退化为内置工具面，不影响主链路
+        pass
+    return tools
+
+
+def all_tools(refresh: bool = False) -> list[ToolDef]:
+    global _TOOLS_CACHE
+    now = time.monotonic()
+    if not refresh and _TOOLS_CACHE is not None and now - _TOOLS_CACHE[0] < _TOOLS_TTL_SECONDS:
+        return _TOOLS_CACHE[1]
+    tools = _build_tools()
+    _TOOLS_CACHE = (now, tools)
+    return tools
+
+
+def invalidate_tools() -> None:
+    """MCP 服务器清单变更后调用，保证下一次判定就用新工具面。"""
+    global _TOOLS_CACHE
+    _TOOLS_CACHE = None
+
+
+def __getattr__(name: str) -> Any:
+    # 兼容 `from .policy import ALL_TOOLS` 的老写法（runner / skill_factory / 测试）。
+    # 模块级 __getattr__ 只对未定义的属性生效，所以这里刻意不定义 ALL_TOOLS 常量。
+    if name == "ALL_TOOLS":
+        return all_tools()
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
 
 GLOBAL_DENY_PATTERNS = [
     re.compile(r"rm\s+-rf\s+/"),
@@ -23,7 +73,7 @@ GLOBAL_DENY_PATTERNS = [
 
 
 def find_tool(skill: str, tool: str) -> Optional[ToolDef]:
-    return next((t for t in ALL_TOOLS if t.skill == skill and t.name == tool), None)
+    return next((t for t in all_tools() if t.skill == skill and t.name == tool), None)
 
 
 _MUTATING_LEVELS = ("medium", "high", "critical")

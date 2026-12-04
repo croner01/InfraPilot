@@ -117,7 +117,10 @@ async def _start_agent_turn_locked(session_id: str, user_message: str) -> None:
         mode = resolve_task_mode(session, user_message)
         previous_mode = session.resolvedTaskMode
         selected = select_skills_for_turn(
-            user_message, session.activeSkills or [], task_mode=mode
+            user_message,
+            session.activeSkills or [],
+            pinned=session.pinnedSkills or None,
+            task_mode=mode,
         )
         skill_context = build_skill_context([to_skill_doc(p) for p in selected])
         if skill_context:

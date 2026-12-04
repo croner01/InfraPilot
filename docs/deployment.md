@@ -306,3 +306,58 @@ kubectl rollout status deployment/infrapilot-server -n infrapilot
 ```bash
 kubectl rollout undo deployment/infrapilot-server -n infrapilot
 ```
+
+## 11. 代码沙箱（可选，默认关闭）
+
+沙箱用于「跑一段代码」这类任务（算数据、验证片段、生成文件内容）。它不是进程内的
+`interpreter` 沙箱，而是每次执行起一个一次性 K8s Job：
+
+- 代码走 ConfigMap 注入到 `/work`，根文件系统只读，可写目录只有 `/tmp` 的 emptyDir；
+- `automountServiceAccountToken: false`：容器内拿不到任何集群凭据；
+- CPU/内存有 limit，`activeDeadlineSeconds` 卡执行时长，`backoffLimit: 0` 不重试；
+- 配套 `sandbox-netpol.yaml` 拒绝沙箱 Pod 的所有出网（需要 CNI 支持 NetworkPolicy）；
+- 执行完立刻删除 Job 与 ConfigMap，输出以日志形式回收到会话工作区。
+
+开启步骤：
+
+```bash
+# 1) 应用 RBAC（Role 只授 batch/jobs、configmaps、pods、pods/log，限定本命名空间）
+kubectl apply -f py-server/k8s-manifests/infrapilot-server/rbac.yaml
+# 2) 应用网络隔离
+kubectl apply -f py-server/k8s-manifests/infrapilot-server/sandbox-netpol.yaml
+# 3) 打开开关并指定镜像（镜像里需要有 python3）
+kubectl set env deployment/infrapilot-server -n infrapilot \
+  INFRAPILOT_SANDBOX_ENABLED=1 \
+  INFRAPILOT_SANDBOX_IMAGE=hub.ecns.io/infrapilot/server:v3.4.0
+```
+
+关闭：把 `INFRAPILOT_SANDBOX_ENABLED` 设为 `0`。关闭时 `sandbox.run` 不会出现在工具面里
+（模型看不到，也就不会反复去调一个必然失败的工具）。
+
+依赖：沙箱镜像里要有 `python3`。默认用 server 自己的镜像即可；需要更多依赖（pandas、
+openpyxl 等）时，构建一个专用镜像并改 `INFRAPILOT_SANDBOX_IMAGE`，**不要**靠放开出网去
+`pip install` —— 那等于把内网交给模型生成的代码。
+
+## 12. 接入外部 MCP 服务器
+
+本产品双向支持 MCP：
+
+- **对外提供**：`POST /api/mcp`（`/api/config/mcp` 配置端口与 JWT 密钥）；
+- **接入外部**：把别人的 MCP Server 工具并进本产品工具面，配置在「系统设置 → MCP Agent →
+  接入的外部 MCP 服务器」，或写 `runtime-config.json` 的 `mcpServers`，或环境变量
+  `INFRAPILOT_MCP_SERVERS`（JSON 数组，运行时配置优先）。
+
+条目格式：
+
+```json
+[{"name": "filesystem", "endpoint": "http://10.0.0.8:8930", "enabled": true,
+  "readOnlyTools": ["read_file", "list_dir"]}]
+```
+
+规则：
+
+- 工具挂在 `mcp` 技能下，对外名 `<服务器名>__<远端工具名>`（网关只接受
+  `^[a-zA-Z0-9_-]{1,64}$`，所以不能带冒号）；
+- **默认按变更类处理，每次调用都要审批**；确认只读的工具列进 `readOnlyTools` 才免审批；
+- 一台服务器发现失败不影响其它服务器与内置工具，失败原因回显在设置页；
+- 启动时自动发现一次，改配置后「保存并重新发现」立即生效，并清掉工具面的缓存。

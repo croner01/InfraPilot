@@ -544,3 +544,20 @@ def upsert_k8s_cluster(cluster: dict[str, Any]) -> list[dict[str, Any]]:
 
 def delete_k8s_cluster(cluster_id: str) -> list[dict[str, Any]]:
     return set_k8s_clusters([c for c in get_k8s_clusters() if c.get("id") != cluster_id])
+
+
+# -------------------- MCP 服务器（把外部 MCP 工具并进工具面） --------------------
+
+
+def get_mcp_servers() -> list[dict[str, Any]]:
+    """运行时配置里的 MCP 服务器清单；空表示沿用环境变量 INFRAPILOT_MCP_SERVERS。"""
+    runtime = _load().get("mcpServers")
+    return runtime if isinstance(runtime, list) else []
+
+
+def set_mcp_servers(servers: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    def _mutate(cfg: dict[str, Any]) -> None:
+        cfg["mcpServers"] = servers
+
+    update_raw(_mutate)
+    return servers

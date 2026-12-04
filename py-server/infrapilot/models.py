@@ -212,6 +212,10 @@ class AgentSession(Base):
     iteration: int = 0
     maxIterations: int = 20
     activeSkills: list[str] = Field(default_factory=list)
+    # 调用方显式指定的技能（子 Agent 的 skills 参数 / 定时任务的 skills 字段）。
+    # 非空时独占本轮选择，不再叠加自动召回 —— 指定了却混进别的技能等于没指定。
+    # 老会话的 state_json 没有该字段，默认空列表即「纯自动召回」，行为不变。
+    pinnedSkills: list[str] = Field(default_factory=list)
     # 最近一次自动判定出的任务模式（粘性用：短追问「继续」不该把会话从通用切回诊断）。
     # 老会话的 state_json 没有该字段，None 表示「按 diagnosis 兜底」，与升级前行为一致。
     resolvedTaskMode: Optional[str] = None

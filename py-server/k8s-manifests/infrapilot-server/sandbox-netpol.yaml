@@ -1,0 +1,25 @@
+# 代码沙箱网络隔离
+#
+# 沙箱 Job 起的 Pod 都带 `infrapilot.io/sandbox=true` 标签，这里把它们的出网全部掐掉：
+# 容器内 pip install / curl / 访问集群 API 都会失败，只剩「本机算东西」这一件事。
+#
+# 需要让沙箱能装依赖时，不要放开这条策略，而是预先把依赖烤进
+# INFRAPILOT_SANDBOX_IMAGE —— 放开出网等于把内网交给一段模型生成的代码。
+#
+# 注意：NetworkPolicy 需要 CNI 支持（k3s 自带 kube-router 支持；纯 flannel 不生效）。
+# 不生效的环境里，沙箱的安全边界只剩「无 SA token + 资源上限 + 强制审批」，
+# 部署前请确认 `kubectl get networkpolicy` 能落到 Pod 上。
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: infrapilot-sandbox-deny-egress
+  namespace: infrapilot
+spec:
+  podSelector:
+    matchLabels:
+      infrapilot.io/sandbox: "true"
+  policyTypes:
+    - Egress
+  egress: []
+  # 入站本来就没有任何监听端口，但显式声明可以让意图更清楚
+  ingress: []

@@ -239,6 +239,11 @@ class Scheduler:
         try:
             session = sessions.create_session(job["name"] or f"定时任务 {job['cron']}", job.get("user_id"))
             session_id = session.id
+            # 任务指定的技能走 pinned：非空即独占本轮选择，不被自动召回冲掉。
+            # 之前这个字段存了却没人读，等于配了不生效。
+            pinned = [str(s).strip() for s in (job.get("skills") or []) if str(s).strip()]
+            if pinned:
+                sessions.update_session(session_id, lambda s: setattr(s, "pinnedSkills", pinned))
             text = prompt or job["prompt"]
             sessions.emit_event(session_id, "user_message", {"message": text, "role": "user", "source": "scheduler"})
             asyncio.create_task(_run_diagnosis(session_id, text))

@@ -173,10 +173,14 @@ async def call_tool(
 ) -> ToolExecutionResult:
     """远端 `tools/call`。远端把 ToolExecutionResult 序列化进 content[0].text，这里解析还原。"""
     start = time.time()
-    skill, _, tool = str(name).partition("__")
+    # 远端工具名不保证是 `skill__tool` 结构：通用 MCP Server 常直接叫 `read_file`。
+    # 只在本产品自带的 py-server MCP 上才有前缀，所以缺前缀时按纯工具名处理。
+    skill, sep, tool = str(name).partition("__")
+    if not sep:
+        skill, tool = "", str(name)
     if not tool:
         return ToolExecutionResult(success=False, error=f"MCP 工具名非法: {name}", durationMs=0)
-    effective_timeout = int(timeout_ms or _timeout_for(skill, tool, args))
+    effective_timeout = int(timeout_ms or (_timeout_for(skill, tool, args) if skill else DEFAULT_TIMEOUT_MS))
 
     payload = {
         "jsonrpc": "2.0",

@@ -7,6 +7,7 @@ vi.mock('../../lib/api.js', () => ({
   deleteTraceSystem: vi.fn(),
   testTraceSystem: vi.fn(),
   listSchedules: vi.fn().mockResolvedValue({ schedules: [] }),
+  listSkills: vi.fn().mockResolvedValue({ skills: [] }),
   fetchSchedulerStatus: vi.fn().mockResolvedValue({ running: true, tickSeconds: 15, count: 0 }),
   validateCron: vi.fn(),
   createSchedule: vi.fn(),

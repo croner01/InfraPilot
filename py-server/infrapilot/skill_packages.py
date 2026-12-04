@@ -78,7 +78,7 @@ def parse_frontmatter(text: str) -> tuple[dict[str, str], str]:
         raise ValueError("SKILL.md frontmatter 未闭合")
     raw = text[4:end]
     body = re.sub(r"^\n", "", text[end + 4 :])
-    frontmatter = {"name": "", "description": ""}
+    frontmatter = {"name": "", "description": "", "requires": ""}
     for line in raw.split("\n"):
         m = _FRONTMATTER_RE.match(line)
         if not m:

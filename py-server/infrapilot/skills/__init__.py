@@ -28,6 +28,7 @@ _MODULES = {
     "interpreter": "infrapilot.skills.interpreter",
     "workspace": "infrapilot.skills.workspace",
     "documents": "infrapilot.skills.documents",
+    "sandbox": "infrapilot.skills.sandbox",
 }
 
 _Executor = Callable[[str, dict[str, Any]], Awaitable[ToolExecutionResult]]
@@ -51,6 +52,11 @@ def implemented_skills() -> list[str]:
 
 
 async def dispatch(skill: str, tool: str, args: dict[str, Any]) -> ToolExecutionResult:
+    if skill == "mcp":
+        # 外部 MCP 服务器：工具清单是运行期发现的，不能写进 _MODULES 静态表
+        from .. import mcp_registry
+
+        return await mcp_registry.dispatch(skill, tool, args)
     if skill not in _MODULES:
         return ToolExecutionResult(success=False, error=f"未知skill: {skill}", durationMs=0)
     _, executor = _load(skill)

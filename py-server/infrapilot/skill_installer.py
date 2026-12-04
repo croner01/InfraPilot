@@ -105,17 +105,27 @@ def list_market() -> list[dict[str, Any]]:
     这里改成以本地注册表为准，并带上来处，前端只能照着渲染。
     """
     rows = {row["name"]: row for row in db.list_skill_rows()}
+    from . import skill_capabilities
+
     collections: list[dict[str, Any]] = []
     for col in _load_catalog():
         skills = []
         for s in col["skills"]:
             row = rows.get(s["name"])
+            caps = skill_capabilities.normalize(s.get("requires") or [])
+            missing = skill_capabilities.missing(caps)
             skills.append(
                 {
                     **s,
                     "installed": row is not None,
                     "enabled": bool(row and row["enabled"]),
                     "source": (row or {}).get("source"),
+                    # 装了能不能真用：当前工具面提供不了的能力列出来，前端装前就提示
+                    "requiresCapabilities": caps,
+                    "missingCapabilities": [
+                        {"id": c, "label": skill_capabilities.label(c)} for c in missing
+                    ],
+                    "missingNote": skill_capabilities.describe_missing(caps),
                 }
             )
         collections.append(
@@ -124,6 +134,7 @@ def list_market() -> list[dict[str, Any]]:
                 "skills": skills,
                 "total": len(skills),
                 "installedCount": sum(1 for s in skills if s["installed"]),
+                "limitedCount": sum(1 for s in skills if s["missingCapabilities"]),
             }
         )
     return collections

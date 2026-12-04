@@ -24,7 +24,7 @@ from .routes.mcp import mcp_router
 from .routes.eval import eval_router
 from .routes.artifacts import artifacts_router
 from .routes.a2a import a2a_router, well_known_router
-from . import auth, scheduler, log_shipper, skill_packages
+from . import auth, scheduler, log_shipper, mcp_registry, skill_packages
 
 
 @asynccontextmanager
@@ -55,6 +55,18 @@ async def lifespan(app: FastAPI):
         print(f"[main] 启动停滞清扫失败: {err}")
     if scheduler.enabled():
         scheduler.scheduler.start()
+    # 外部 MCP 服务器：启动时拉一次工具清单并进工具面。超时/失败只记日志，
+    # 不能让「某台 MCP 挂了」变成「整个服务起不来」。
+    try:
+        mcp_servers = await asyncio.wait_for(mcp_registry.refresh_all(), timeout=20)
+        tool_total = sum(int(s.get("toolCount") or 0) for s in mcp_servers)
+        if tool_total:
+            print(f"[main] 已接入 {len(mcp_servers)} 个 MCP 服务器，共 {tool_total} 个工具")
+        for item in mcp_servers:
+            if item.get("lastError"):
+                print(f"[main] MCP {item['name']} 发现失败: {item['lastError']}")
+    except Exception as err:  # noqa: BLE001 - MCP 不可用不影响内置能力
+        print(f"[main] MCP 工具发现失败: {err}")
     if log_shipper.enabled():
         # 真实 Pod 日志 -> OpenSearch 采集管道（移植自 Node 版 logShipper）
         await log_shipper.start()

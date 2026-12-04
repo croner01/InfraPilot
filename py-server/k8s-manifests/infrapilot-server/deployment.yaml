@@ -48,6 +48,18 @@ spec:
                 secretKeyRef:
                   name: infrapilot-server-secret
                   key: MCP_JWT_SECRET
+            # 代码沙箱（P3）：默认关闭。开启后每次执行都要人工审批，
+            # 镜像里需要有 python3；不配 image 时工具会在调用时返回明确错误。
+            - name: INFRAPILOT_SANDBOX_ENABLED
+              value: "0"
+            - name: INFRAPILOT_SANDBOX_IMAGE
+              value: hub.ecns.io/infrapilot/server:v3.4.0
+            - name: INFRAPILOT_SANDBOX_NAMESPACE
+              value: infrapilot
+            - name: INFRAPILOT_SANDBOX_CPU
+              value: "500m"
+            - name: INFRAPILOT_SANDBOX_MEMORY
+              value: "512Mi"
             # 可选：注入 SSH 主机注册表（JSON）
             # - name: SSH_HOSTS
             #   valueFrom:

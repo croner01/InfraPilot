@@ -144,6 +144,17 @@ function SkillMarketSection({ notify }: { notify: NotifyFn }) {
       notify("请填写 repo 与 path");
       return;
     }
+    // 缺能力的技能装了也只能"更懂怎么排版"，产不出文件。装之前先讲清楚，别让人白装一遍。
+    const target = collections
+      .flatMap((c) => c.skills)
+      .find((s) => s.path === skillPath.trim() && s.installed === false);
+    if (target?.missingCapabilities?.length) {
+      const labels = target.missingCapabilities.map((c) => c.label).join("、");
+      if (!window.confirm(`${target.name} 声明需要「${labels}」，但当前工具面还没有这些能力。
+装上后模型会照着技能做，但仍然无法真正执行这一步。继续安装吗？`)) {
+        return;
+      }
+    }
     void runInstall(
       {
         repo: repo.trim(),
@@ -190,6 +201,11 @@ function SkillMarketSection({ notify }: { notify: NotifyFn }) {
                     <span className="eco-source__stat">
                       已装 {col.installedCount}/{col.total}
                     </span>
+                    {col.limitedCount ? (
+                      <span className="eco-source__stat eco-source__stat--warn" title="这些技能声明的能力当前工具面提供不了，装了也只能给出操作步骤">
+                        {col.limitedCount} 个受能力限制
+                      </span>
+                    ) : null}
                     <button
                       className="btn btn--sm"
                       disabled={installing || allInstalled}
@@ -234,6 +250,14 @@ function SkillMarketSection({ notify }: { notify: NotifyFn }) {
                           </span>
                         </div>
                         <p className="eco-card__desc">{s.description}</p>
+                        {s.missingCapabilities && s.missingCapabilities.length > 0 && (
+                          <p
+                            className="eco-card__limit"
+                            title={`当前工具面缺少：${s.missingCapabilities.map((c) => c.label).join("、")}`}
+                          >
+                            ⚠ {s.missingNote}
+                          </p>
+                        )}
                         <code className="eco-card__path">{s.path}</code>
                       </button>
                     );

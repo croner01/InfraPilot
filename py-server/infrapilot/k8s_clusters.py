@@ -272,6 +272,15 @@ def _ensure_local_config() -> None:
 _client_cache: dict[str, tuple[str, k8s_client.ApiClient]] = {}
 
 
+def ensure_config() -> None:
+    """确保进程内 kubeconfig 已加载。
+
+    需要自己构造 Api 对象的模块（如 sandbox 直接建 Job）用它，避免每个模块
+    各自复制一套 kubeconfig 探测逻辑。
+    """
+    _ensure_local_config()
+
+
 def invalidate_cache() -> None:
     _client_cache.clear()
 

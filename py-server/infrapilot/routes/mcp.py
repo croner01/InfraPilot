@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from fastapi import APIRouter, Body, Header, Request
+from fastapi import APIRouter, Body, Header, HTTPException, Request
 from fastapi.responses import JSONResponse
 
 from .. import mcp_server
@@ -51,3 +51,34 @@ async def mcp_endpoint(
     if response is None:
         return JSONResponse(status_code=202, content={"ok": True})
     return JSONResponse(content=response)
+
+
+# -------------------- 作为「客户端」接入的外部 MCP 服务器 --------------------
+# 上面是「本产品对外提供 MCP Server」，这里是反方向：把外部 MCP Server 的工具
+# 并进本产品的工具面。两件事共用一个前缀，路径上加 /servers 区分。
+
+
+@mcp_router.get("/servers")
+def list_mcp_servers() -> dict[str, Any]:
+    from .. import mcp_registry
+
+    return {"servers": mcp_registry.status()}
+
+
+@mcp_router.put("/servers")
+async def update_mcp_servers(payload: dict[str, Any] = Body(default={})) -> dict[str, Any]:
+    from .. import mcp_registry
+
+    servers = (payload or {}).get("servers")
+    if not isinstance(servers, list):
+        raise HTTPException(status_code=400, detail="servers 要写成数组")
+    mcp_registry.set_servers(servers)
+    # 改完立刻重新发现：让用户在同一屏就能看到「拉到几个工具 / 为什么连不上」
+    return {"ok": True, "servers": await mcp_registry.refresh_all()}
+
+
+@mcp_router.post("/servers/refresh")
+async def refresh_mcp_servers() -> dict[str, Any]:
+    from .. import mcp_registry
+
+    return {"ok": True, "servers": await mcp_registry.refresh_all()}

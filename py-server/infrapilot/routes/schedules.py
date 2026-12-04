@@ -11,10 +11,30 @@ from typing import Any, Optional
 
 from fastapi import APIRouter, Body, HTTPException
 
-from .. import db, scheduler
+from .. import db, scheduler, skill_packages
 from ..util import new_id, now_iso
 
 schedules_router = APIRouter()
+
+
+def _clean_skills(raw: Any) -> list[str]:
+    """校验任务指定的技能名：装了才能指定，避免「配了但永远召回不到」。"""
+    if not raw:
+        return []
+    if not isinstance(raw, list):
+        raise HTTPException(status_code=400, detail="skills 要写成技能名数组")
+    names = [str(x).strip() for x in raw if str(x).strip()]
+    if not names:
+        return []
+    try:
+        skill_packages.skill_store.init()
+        known = {p.name for p in skill_packages.skill_store.list()}
+    except Exception:  # noqa: BLE001 - 注册表不可读时不阻断任务创建
+        return names
+    unknown = [n for n in names if n not in known]
+    if unknown:
+        raise HTTPException(status_code=400, detail=f"技能未安装: {', '.join(unknown)}")
+    return list(dict.fromkeys(names))
 
 
 def _public_schedule(row: dict[str, Any]) -> dict[str, Any]:
@@ -78,7 +98,7 @@ def create_schedule(payload: dict[str, Any] = Body(default={})) -> dict[str, Any
         "cron": cron,
         "prompt": prompt,
         "enabled": bool(body.get("enabled", True)),
-        "skills": body.get("skills") or [],
+        "skills": _clean_skills(body.get("skills")),
         "user_id": body.get("user_id"),
         "created_at": now,
         "updated_at": now,
@@ -97,9 +117,11 @@ def update_schedule(schedule_id: str, payload: dict[str, Any] = Body(default={})
         raise HTTPException(status_code=404, detail="schedule not found")
     body = payload or {}
     fields: dict[str, Any] = {}
-    for key in ("name", "prompt", "enabled", "skills"):
+    for key in ("name", "prompt", "enabled"):
         if key in body:
             fields[key] = body[key]
+    if "skills" in body:
+        fields["skills"] = _clean_skills(body.get("skills"))
     if "cron" in body:
         cron = str(body["cron"] or "").strip()
         try:

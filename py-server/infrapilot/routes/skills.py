@@ -25,19 +25,29 @@ skills_router = APIRouter()
 
 def _list_skills_payload() -> list[dict[str, Any]]:
     skill_store.init()
-    return [
-        {
-            "name": s.name,
-            "description": s.frontmatter.get("description"),
-            "enabled": s.enabled,
-            "references": s.references,
-            "scripts": s.scripts,
-            "assets": s.assets,
-            "source": s.source,
-            "version": s.version,
-        }
-        for s in skill_store.list()
-    ]
+    from .. import skill_capabilities
+
+    payload: list[dict[str, Any]] = []
+    for s in skill_store.list():
+        caps = skill_capabilities.parse_requires_tools_line(s.frontmatter or {})
+        missing = skill_capabilities.missing(caps)
+        payload.append(
+            {
+                "name": s.name,
+                "description": s.frontmatter.get("description"),
+                "enabled": s.enabled,
+                "references": s.references,
+                "scripts": s.scripts,
+                "assets": s.assets,
+                "source": s.source,
+                "version": s.version,
+                # 已装技能也标依赖：装完才发现跑不动，比装之前更让人困惑
+                "requiresCapabilities": caps,
+                "missingCapabilities": [{"id": c, "label": skill_capabilities.label(c)} for c in missing],
+                "missingNote": skill_capabilities.describe_missing(caps),
+            }
+        )
+    return payload
 
 
 # -------------------- Draw.io（先于 /{name} 注册，避免被动态段吞掉） --------------------
@@ -135,6 +145,14 @@ def skill_market() -> dict[str, Any]:
         return {"collections": list_market()}
     except Exception as err:  # noqa: BLE001
         raise HTTPException(status_code=500, detail=str(err)) from err
+
+
+@skills_router.get("/capabilities")
+def skill_capabilities_catalog() -> dict[str, Any]:
+    """当前工具面支持哪些能力（技能依赖声明就用这套名字）。"""
+    from .. import skill_capabilities
+
+    return {"capabilities": skill_capabilities.catalog()}
 
 
 @skills_router.post("/install")

@@ -4044,3 +4044,50 @@ body {
   word-break: break-word;
 }
 
+
+/* ================= 技能能力缺口（装了也用不了要说清楚） ================= */
+
+.eco-source__stat--warn {
+  color: var(--warn, #d08a2c);
+}
+
+.eco-card__limit {
+  margin: 0 0 6px;
+  font-size: 11px;
+  line-height: 1.45;
+  color: var(--warn, #d08a2c);
+  /* 长能力名（如「代码执行、浏览器自动化」）在窄卡片里换行，不撑破卡片 */
+  word-break: break-word;
+}
+
+/* ================= 定时任务的技能选择器 ================= */
+
+.skill-picker {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.skill-picker__summary {
+  font-size: 12px;
+  color: var(--text-secondary, #6b7280);
+  word-break: break-word;
+}
+
+.skill-picker__list {
+  margin-top: 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--border-subtle, #e3e6ec);
+  border-radius: 8px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 18px;
+  /* 装了几十个技能时给出滚动区，不要把整页顶长 */
+  max-height: 220px;
+  overflow-y: auto;
+}
+
+.skill-picker__item {
+  font-size: 12.5px;
+}

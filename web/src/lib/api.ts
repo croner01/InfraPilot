@@ -839,6 +839,12 @@ export function downloadDrawioUrl(path: string) {
   return `${API_BASE}/skills/drawio/download?path=${encodeURIComponent(path)}`;
 }
 
+/** 技能声明「我需要哪些能力」+ 当前工具面缺哪几个（服务端算好，前端只渲染） */
+export interface SkillCapability {
+  id: string;
+  label: string;
+}
+
 export interface SkillPackageInfo {
   name: string;
   description: string;
@@ -848,6 +854,9 @@ export interface SkillPackageInfo {
   assets: string[];
   source?: string;
   version?: string;
+  requiresCapabilities?: string[];
+  missingCapabilities?: SkillCapability[];
+  missingNote?: string;
 }
 
 export interface CuratedSkill {
@@ -865,6 +874,9 @@ export interface MarketSkill {
   installed: boolean;
   enabled: boolean;
   source?: string | null;
+  requiresCapabilities?: string[];
+  missingCapabilities?: SkillCapability[];
+  missingNote?: string;
 }
 
 /** 一个技能集合（GitHub 仓库的一层目录），可整集合安装 */
@@ -876,6 +888,8 @@ export interface MarketCollection {
   skills: MarketSkill[];
   total: number;
   installedCount: number;
+  /** 集合里「装了也跑不全」的技能数 */
+  limitedCount?: number;
 }
 
 export interface SkillInstallResult {
@@ -886,6 +900,40 @@ export interface SkillInstallResult {
   collection?: boolean;
   /** 集合里已装过、这次跳过的 */
   skipped?: string[];
+}
+
+/* ================= 外部 MCP 服务器 ================= */
+
+export interface McpServerConfig {
+  name: string;
+  endpoint: string;
+  enabled: boolean;
+  description?: string;
+  /** 只读工具名（远端名字）：列进来的免审批，其余一律按变更类走审批 */
+  readOnlyTools?: string[];
+}
+
+export interface McpServerStatus extends McpServerConfig {
+  toolCount: number;
+  tools: string[];
+  lastError?: string | null;
+  lastRefreshAt?: string | null;
+}
+
+export function listMcpServers(onError?: OnError) {
+  return request<{ servers: McpServerStatus[] }>("/mcp/servers", undefined, onError);
+}
+
+export function updateMcpServers(servers: McpServerConfig[], onError?: OnError) {
+  return request<{ ok: boolean; servers: McpServerStatus[] }>(
+    "/mcp/servers",
+    { method: "PUT", body: JSON.stringify({ servers }) },
+    onError,
+  );
+}
+
+export function refreshMcpServers(onError?: OnError) {
+  return request<{ ok: boolean; servers: McpServerStatus[] }>("/mcp/servers/refresh", { method: "POST" }, onError);
 }
 
 export function listSkills(onError?: OnError) {

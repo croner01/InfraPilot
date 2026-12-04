@@ -40,7 +40,7 @@ from .models import (
 )
 from .plan import extract_counter_evidence, extract_hypotheses, extract_plan, extract_rca, extract_remediation
 from .tool_summary import summarize_evidence
-from .policy import ALL_TOOLS, classify_risk, find_tool, is_mutating, render_diff_preview
+from .policy import all_tools, classify_risk, find_tool, is_mutating, render_diff_preview
 from .prompts import build_skill_context, build_system_prompt
 from .sessions import (
     RUNNING_STATUSES,
@@ -408,7 +408,7 @@ def _ensure_general_tools(available: list[ToolDef]) -> list[ToolDef]:
     """通用任务补齐文件/文档类工具：召回是词面相似度，导出一类诉求容易漏。"""
     have = {f"{t.skill}__{t.name}" for t in available}
     missing = [
-        t for t in ALL_TOOLS if f"{t.skill}__{t.name}" in _GENERAL_EXTRA_TOOLS and f"{t.skill}__{t.name}" not in have
+        t for t in all_tools() if f"{t.skill}__{t.name}" in _GENERAL_EXTRA_TOOLS and f"{t.skill}__{t.name}" not in have
     ]
     return [*available, *missing]
 
@@ -418,7 +418,7 @@ async def build_initial_history(session_id: str, user_message: str) -> list[dict
     if session is None:
         raise ValueError("session not found")
 
-    registry.build_registry(ALL_TOOLS)
+    registry.build_registry(all_tools())
     recall_query = "\n".join(x for x in [user_message, session.incidentSummary] if x)
     recalled = registry.recall_tools(recall_query, top_k=16)
     available_tools = [r.tool for r in recalled]
@@ -431,8 +431,9 @@ async def build_initial_history(session_id: str, user_message: str) -> list[dict
     # 一句「整理成 Word」未必能把 write_text/render_docx 顶进前 16 —— 这里确定性补齐。
     if mode == "general":
         available_tools = _ensure_general_tools(available_tools)
-    # 子 Agent / 调用方预置的 activeSkills 视为「显式指定」：否则会被自动召回覆盖掉
-    pinned = list(session.activeSkills or [])
+    # 调用方（子 Agent / 定时任务）显式指定的技能：否则会被自动召回覆盖掉。
+    # 只认 pinnedSkills —— activeSkills 是「上一轮选中的结果」，拿它当指定会让技能永久固化。
+    pinned = list(session.pinnedSkills or [])
     selected_skills = skill_packages.select_skills_for_turn(
         recall_query, [], pinned=pinned or None, task_mode=mode
     )
@@ -822,7 +823,7 @@ async def _conclude_from_existing_evidence(
 
 
 async def recall_available_tools(checkpoint: AgentCheckpoint) -> list[ToolDef]:
-    registry.build_registry(ALL_TOOLS)
+    registry.build_registry(all_tools())
     last = next(
         (m for m in reversed(checkpoint.history) if m.get("role") in ("user", "assistant")), None
     )

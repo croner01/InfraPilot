@@ -24,6 +24,7 @@ def test_tool_registry_matches_node_tool_count():
     # k8s 由 11 增至 13：list_clusters（远端多集群）+ get_pod_logs（Pod 日志走 K8s API，不依赖 kubectl）
     # 再增至 14：delete_pod（审批型变更工具，重建卡死副本）
     # workspace 3 + documents 2：P1 文件与文档能力（write_text/read_text/list_files、render_docx/render_markdown）
+    # sandbox 1：P3 代码沙箱（默认不启用，因此只在注册表里、不在 policy.all_tools() 里）
     assert by_skill == {
         "linux": 17,
         "k8s": 14,
@@ -39,8 +40,9 @@ def test_tool_registry_matches_node_tool_count():
         "interpreter": 1,
         "workspace": 3,
         "documents": 2,
+        "sandbox": 1,
     }
-    assert len(tools) == 68
+    assert len(tools) == 69
 
 
 # -------------------- prom --------------------

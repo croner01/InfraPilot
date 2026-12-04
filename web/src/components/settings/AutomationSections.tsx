@@ -23,6 +23,7 @@ import {
   type SchedulerStatus,
   type TraceBackend,
 } from "../../lib/api.js";
+import { SkillPicker } from "./SkillPicker.js";
 
 type Notify = (msg: string, type?: "error" | "success") => void;
 
@@ -293,6 +294,8 @@ function ScheduleCard({ schedule, notify, onChanged }: { schedule: Schedule; not
       cron: draft.cron,
       prompt: draft.prompt,
       enabled: draft.enabled,
+      // 指定了就按指定的来：后端把它写进 pinnedSkills，本轮不再叠加自动召回
+      skills: draft.skills ?? [],
     }, (err) => notify(err.message));
     setBusy(false);
     if (res) {
@@ -346,6 +349,11 @@ function ScheduleCard({ schedule, notify, onChanged }: { schedule: Schedule; not
           <span className="field__label">诊断指令</span>
           <textarea className="input textarea" rows={2} value={draft.prompt} onChange={(e) => setDraft({ ...draft, prompt: e.target.value })} />
         </label>
+        <SkillPicker
+          value={draft.skills ?? []}
+          onChange={(next) => setDraft({ ...draft, skills: next })}
+          notify={notify}
+        />
         <label className="checkbox">
           <input type="checkbox" checked={draft.enabled} onChange={(e) => setDraft({ ...draft, enabled: e.target.checked })} />
           <span>启用</span>
@@ -371,6 +379,7 @@ function ScheduleNewForm({ notify, onSaved }: { notify: Notify; onSaved: () => v
   const [name, setName] = useState("");
   const [cron, setCron] = useState("*/5 * * * *");
   const [prompt, setPrompt] = useState("");
+  const [skills, setSkills] = useState<string[]>([]);
   const [nextRun, setNextRun] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
@@ -386,12 +395,13 @@ function ScheduleNewForm({ notify, onSaved }: { notify: Notify; onSaved: () => v
       return;
     }
     setBusy(true);
-    const res = await createSchedule({ name, cron, prompt }, (err) => notify(err.message));
+    const res = await createSchedule({ name, cron, prompt, skills }, (err) => notify(err.message));
     setBusy(false);
     if (res) {
       onSaved();
       setName("");
       setPrompt("");
+      setSkills([]);
       setNextRun(null);
       setOpen(false);
       notify("已创建", "success");
@@ -424,6 +434,7 @@ function ScheduleNewForm({ notify, onSaved }: { notify: Notify; onSaved: () => v
           <span className="field__label">诊断指令</span>
           <textarea className="input textarea" rows={2} value={prompt} onChange={(e) => setPrompt(e.target.value)} placeholder="如：检查所有命名空间 Pod 重启与 OOM 情况" />
         </label>
+        <SkillPicker value={skills} onChange={setSkills} notify={notify} />
         {nextRun && <div className="settings-hint">下次执行：{new Date(nextRun).toLocaleString()}</div>}
       </div>
       <div className="log-system-card__actions">

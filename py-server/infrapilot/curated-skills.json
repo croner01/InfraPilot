@@ -5,25 +5,25 @@
     "description": "Anthropic 官方技能仓库，整目录 19 个技能，可单个装也可整集合装",
     "collectionPath": "skills",
     "skills": [
-      { "name": "pdf", "path": "skills/pdf", "description": "PDF 阅读、文本与表格抽取、合并拆分" },
-      { "name": "docx", "path": "skills/docx", "description": "Word 文档生成与编辑，诊断报告导出" },
-      { "name": "xlsx", "path": "skills/xlsx", "description": "Excel 表格处理，指标报表生成" },
-      { "name": "pptx", "path": "skills/pptx", "description": "PPT 生成，复盘汇报材料" },
-      { "name": "doc-coauthoring", "path": "skills/doc-coauthoring", "description": "结构化文档协作：方案、技术规格、决策记录" },
-      { "name": "mcp-builder", "path": "skills/mcp-builder", "description": "编写 MCP Server，把外部系统接给模型" },
-      { "name": "skill-creator", "path": "skills/skill-creator", "description": "创建、改进并评测 SKILL.md 技能" },
-      { "name": "webapp-testing", "path": "skills/webapp-testing", "description": "用 Playwright 测试本地 Web 应用并截图" },
-      { "name": "web-artifacts-builder", "path": "skills/web-artifacts-builder", "description": "构建多组件前端应用（React/Tailwind/shadcn）" },
-      { "name": "frontend-design", "path": "skills/frontend-design", "description": "前端界面的视觉方向与排版指导" },
-      { "name": "theme-factory", "path": "skills/theme-factory", "description": "给幻灯片/文档/网页套 10 套预设主题" },
-      { "name": "canvas-design", "path": "skills/canvas-design", "description": "生成海报、插画等静态设计稿（PNG/PDF）" },
-      { "name": "algorithmic-art", "path": "skills/algorithmic-art", "description": "用 p5.js 生成算法艺术与交互参数图形" },
-      { "name": "brand-guidelines", "path": "skills/brand-guidelines", "description": "套用 Anthropic 官方品牌配色与字体" },
-      { "name": "internal-comms", "path": "skills/internal-comms", "description": "按公司格式撰写内部沟通材料" },
-      { "name": "slack-gif-creator", "path": "skills/slack-gif-creator", "description": "生成适配 Slack 的动图 GIF" },
-      { "name": "claude-api", "path": "skills/claude-api", "description": "Claude API / SDK 参考：模型、价格、流式、工具调用" },
-      { "name": "academy-guide", "path": "skills/academy-guide", "description": "Claude 产品使用教学，推荐课程与上手路径" },
-      { "name": "discernment-nudge", "path": "skills/discernment-nudge", "description": "结论前追加核查问题，避免误用事实" }
+      { "name": "pdf", "path": "skills/pdf", "description": "PDF 阅读、文本与表格抽取、合并拆分", "requires": ["pdf"] },
+      { "name": "docx", "path": "skills/docx", "description": "Word 文档生成与编辑，诊断报告导出", "requires": ["docx"] },
+      { "name": "xlsx", "path": "skills/xlsx", "description": "Excel 表格处理，指标报表生成", "requires": ["xlsx"] },
+      { "name": "pptx", "path": "skills/pptx", "description": "PPT 生成，复盘汇报材料", "requires": ["code-exec"] },
+      { "name": "doc-coauthoring", "path": "skills/doc-coauthoring", "description": "结构化文档协作：方案、技术规格、决策记录", "requires": ["file-write", "docx"] },
+      { "name": "mcp-builder", "path": "skills/mcp-builder", "description": "编写 MCP Server，把外部系统接给模型", "requires": ["code-exec"] },
+      { "name": "skill-creator", "path": "skills/skill-creator", "description": "创建、改进并评测 SKILL.md 技能", "requires": ["file-write"] },
+      { "name": "webapp-testing", "path": "skills/webapp-testing", "description": "用 Playwright 测试本地 Web 应用并截图", "requires": ["browser", "code-exec"] },
+      { "name": "web-artifacts-builder", "path": "skills/web-artifacts-builder", "description": "构建多组件前端应用（React/Tailwind/shadcn）", "requires": ["code-exec"] },
+      { "name": "frontend-design", "path": "skills/frontend-design", "description": "前端界面的视觉方向与排版指导", "requires": [] },
+      { "name": "theme-factory", "path": "skills/theme-factory", "description": "给幻灯片/文档/网页套 10 套预设主题", "requires": [] },
+      { "name": "canvas-design", "path": "skills/canvas-design", "description": "生成海报、插画等静态设计稿（PNG/PDF）", "requires": ["code-exec", "image"] },
+      { "name": "algorithmic-art", "path": "skills/algorithmic-art", "description": "用 p5.js 生成算法艺术与交互参数图形", "requires": ["code-exec"] },
+      { "name": "brand-guidelines", "path": "skills/brand-guidelines", "description": "套用 Anthropic 官方品牌配色与字体", "requires": [] },
+      { "name": "internal-comms", "path": "skills/internal-comms", "description": "按公司格式撰写内部沟通材料", "requires": ["docx"] },
+      { "name": "slack-gif-creator", "path": "skills/slack-gif-creator", "description": "生成适配 Slack 的动图 GIF", "requires": ["code-exec", "image"] },
+      { "name": "claude-api", "path": "skills/claude-api", "description": "Claude API / SDK 参考：模型、价格、流式、工具调用", "requires": [] },
+      { "name": "academy-guide", "path": "skills/academy-guide", "description": "Claude 产品使用教学，推荐课程与上手路径", "requires": [] },
+      { "name": "discernment-nudge", "path": "skills/discernment-nudge", "description": "结论前追加核查问题，避免误用事实", "requires": [] }
     ]
   },
   {
@@ -32,11 +32,11 @@
     "description": "OpenAI 官方技能仓库（curated 子集）",
     "collectionPath": "skills/.curated",
     "skills": [
-      { "name": "pdf", "path": "skills/.curated/pdf", "description": "PDF 渲染与版式校验（Poppler/reportlab）" },
-      { "name": "playwright", "path": "skills/.curated/playwright", "description": "终端驱动真实浏览器：取数、截图、UI 流程调试" },
-      { "name": "screenshot", "path": "skills/.curated/screenshot", "description": "桌面/窗口/像素区域截图" },
-      { "name": "security-best-practices", "path": "skills/.curated/security-best-practices", "description": "按语言与框架做安全最佳实践评审" },
-      { "name": "transcribe", "path": "skills/.curated/transcribe", "description": "音视频转写，支持说话人分离" }
+      { "name": "pdf", "path": "skills/.curated/pdf", "description": "PDF 渲染与版式校验（Poppler/reportlab）", "requires": ["pdf"] },
+      { "name": "playwright", "path": "skills/.curated/playwright", "description": "终端驱动真实浏览器：取数、截图、UI 流程调试", "requires": ["browser"] },
+      { "name": "screenshot", "path": "skills/.curated/screenshot", "description": "桌面/窗口/像素区域截图", "requires": ["browser"] },
+      { "name": "security-best-practices", "path": "skills/.curated/security-best-practices", "description": "按语言与框架做安全最佳实践评审", "requires": ["file-write"] },
+      { "name": "transcribe", "path": "skills/.curated/transcribe", "description": "音视频转写，支持说话人分离", "requires": ["audio"] }
     ]
   }
 ]
