@@ -71,6 +71,8 @@ _ISOLATION: dict[str, Any] = {
     "internetReachable": None,
     "checkedAt": None,
     "error": None,
+    # 探针原始输出：结论对不上时唯一的排查依据，别只留一个布尔值
+    "stdout": None,
 }
 
 # 探针要区分「策略拦住了」和「这里本来就没出网」：
@@ -406,6 +408,7 @@ async def probe_isolation() -> dict[str, Any]:
             "networkBlocked": blocked,
             "internetReachable": ("INTERNET-OPEN" in stdout) if "INTERNET-" in stdout else None,
             "checkedAt": now_iso(),
+            "stdout": (stdout or "")[:2000],
             "error": None if result.success else (result.error or "探针执行失败"),
         }
     )

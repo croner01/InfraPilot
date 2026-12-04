@@ -642,4 +642,13 @@ def sandbox_status() -> dict[str, Any]:
         "isolationChecked": isolation.get("checked"),
         "isolationCheckedAt": isolation.get("checkedAt"),
         "isolationError": isolation.get("error"),
+        "isolationStdout": isolation.get("stdout"),
     }
+
+
+@api_router.post("/sandbox/probe")
+async def sandbox_probe() -> dict[str, Any]:
+    """重新实测隔离（运维用）：不必重启服务就能确认策略这次到底有没有生效。"""
+    from ..skills import sandbox as sandbox_skill
+
+    return await sandbox_skill.probe_isolation()
