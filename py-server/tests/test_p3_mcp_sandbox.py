@@ -357,3 +357,25 @@ def test_probe_treats_unknown_as_unknown(monkeypatch):
     monkeypatch.setattr(sandbox, "execute", _fake_execute)
     status = asyncio.run(sandbox.probe_isolation())
     assert status["networkBlocked"] is None
+
+
+# -------------------- 技能能力声明 --------------------
+
+
+def test_curated_catalog_keeps_requires_fields():
+    """精选目录里的 requires 不能被加载逻辑吃掉（只写 name/path/description 就会丢）。"""
+    from infrapilot import skill_installer
+
+    cols = skill_installer.list_market()
+    assert cols, "精选目录不应为空"
+    first = cols[0]["skills"][0]
+    assert "requiresCapabilities" in first
+    assert any(s.get("requiresCapabilities") for c in cols for s in c["skills"]), "至少要有一个技能声明了依赖"
+
+
+def test_capability_labels_are_readable():
+    from infrapilot import skill_capabilities as sc
+
+    note = sc.describe_missing(["pdf", "browser"])
+    assert note.startswith("缺")
+    assert "PDF" in note and "浏览器" in note

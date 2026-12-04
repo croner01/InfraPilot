@@ -49,6 +49,9 @@ def _load_catalog() -> list[dict[str, Any]]:
         if isinstance(entry.get("skills"), list):
             skills = [
                 {
+                    # 透传额外字段（如 requires 能力声明）：这里写死三个 key 会把它们吃掉，
+                    # 表现为「目录里明明写了依赖，市场接口却什么都看不出」
+                    **{k: v for k, v in s.items() if k not in ("name", "path", "description")},
                     "name": str(s.get("name") or ""),
                     "path": str(s.get("path") or ""),
                     "description": str(s.get("description") or ""),

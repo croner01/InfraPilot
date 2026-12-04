@@ -112,7 +112,12 @@ def describe_missing(capabilities: Optional[Iterable[str]]) -> str:
     miss = missing(capabilities)
     if not miss:
         return ""
-    return "缺" + "、".join(label(c) for c in miss)
+    labels = []
+    for cap in miss:
+        text = label(cap)
+        # 中英混排：英文开头的标签前补一个空格，否则「缺PDF 处理」读起来黏在一起
+        labels.append((" " if text[:1].isascii() else "") + text)
+    return "缺" + "、".join(labels)
 
 
 def catalog() -> dict[str, dict[str, object]]:
