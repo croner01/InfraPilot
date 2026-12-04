@@ -8,7 +8,7 @@ from __future__ import annotations
 import json
 import time
 
-from . import artifacts, db, session_ctx, skills, tool_cache
+from . import artifacts, db, policy, session_ctx, skills, tool_cache
 from .redact import redact, redact_value
 from .args_hash import compute_args_hash
 from .models import PendingToolCall, ToolExecutionResult
@@ -109,7 +109,8 @@ async def execute_tool_call(
 
     # 只读结果复用：同会话同参数在 TTL 内再来一次时不再打后端（Prometheus/K8s/ES）。
     # 仍写一条 audit（cache_hit=1），保证「查过什么、实查还是复用」都可追溯。
-    if not pending.risk.requiresApproval:
+    # 变更类（含 low 风险的写文件）不走缓存：即便将来有人给低风险写工具开了缓存，也不会复用旧结果。
+    if not pending.risk.requiresApproval and not policy.is_mutating(policy.find_tool(pending.skill, pending.tool)):
         reused = tool_cache.get(session_id, pending.skill, pending.tool, pending.args)
         if reused is not None:
             _write_audit(pending, session_id, caller_agent, approved_by, reused, started_at)
