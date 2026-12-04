@@ -1327,3 +1327,30 @@ export function fetchUsageCalls(sessionId?: string, limit = 100, onError?: OnErr
   params.set("limit", String(limit));
   return request<{ calls: LlmCall[] }>(`/usage/calls?${params.toString()}`, undefined, onError);
 }
+
+// -------------------- 代码沙箱 --------------------
+
+export interface SandboxStatus {
+  /** 沙箱是否启用（关闭时 sandbox.run 不进工具面） */
+  enabled: boolean;
+  image?: string | null;
+  namespace?: string | null;
+  limits?: { cpu?: string; memory?: string };
+  /** 启动探针的实测结论：true=确认断网，false=能出网，null=没测出来 */
+  networkBlocked?: boolean | null;
+  isolationChecked?: boolean;
+  isolationCheckedAt?: string | null;
+  isolationError?: string | null;
+  /** 探针原始输出，排查时能直接看到哪些地址通了 */
+  isolationStdout?: string | null;
+}
+
+export function fetchSandboxStatus(onError?: OnError) {
+  return request<SandboxStatus>("/sandbox/status", undefined, onError);
+}
+
+/** 重新跑一次隔离探测（真起一个 Job，可能要十几秒） */
+export function probeSandbox(onError?: OnError) {
+  // 只回 networkBlocked / isolation* 这几个字段，其余状态要重新拉 /sandbox/status
+  return request<Partial<SandboxStatus>>("/sandbox/probe", { method: "POST" }, onError);
+}

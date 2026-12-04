@@ -4105,3 +4105,98 @@ body {
 .skill-picker__item {
   font-size: 12.5px;
 }
+
+/* ================= 代码沙箱状态条 ================= */
+
+.sandbox-card {
+  margin: 0 0 14px;
+  padding: 10px 14px;
+  border: 1px solid var(--border-color);
+  border-left-width: 3px;
+  border-radius: var(--radius-md);
+  background: var(--panel);
+}
+
+.sandbox-card--ok {
+  border-left-color: var(--success);
+}
+
+.sandbox-card--danger {
+  border-left-color: var(--accent-danger);
+}
+
+.sandbox-card--off {
+  border-left-color: var(--border-strong);
+}
+
+.sandbox-card--unknown {
+  border-left-color: var(--warn);
+}
+
+.sandbox-card__head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.sandbox-card__dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--text-muted);
+}
+
+.sandbox-card--ok .sandbox-card__dot {
+  background: var(--success);
+}
+
+.sandbox-card--danger .sandbox-card__dot {
+  background: var(--accent-danger);
+}
+
+.sandbox-card--unknown .sandbox-card__dot {
+  background: var(--warn);
+}
+
+.sandbox-card__title {
+  font-size: 13px;
+  color: var(--text);
+}
+
+.sandbox-card__state {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-muted);
+}
+
+.sandbox-card--ok .sandbox-card__state {
+  color: var(--success);
+}
+
+.sandbox-card--danger .sandbox-card__state {
+  color: var(--accent-danger);
+}
+
+.sandbox-card--unknown .sandbox-card__state {
+  color: var(--warn);
+}
+
+.sandbox-card__probe {
+  margin-left: auto;
+}
+
+.sandbox-card__hint {
+  margin: 6px 0 0;
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--text-muted);
+}
+
+.sandbox-card__meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 14px;
+  margin-top: 6px;
+  font-size: 11px;
+  color: var(--text-tertiary);
+}

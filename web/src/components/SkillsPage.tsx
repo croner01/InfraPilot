@@ -22,6 +22,7 @@ import {
 } from "../lib/api.js";
 import { BADGE_LABEL, groupInstalledSkills, marketBadge, parseSkillSource } from "../lib/skill-market.js";
 import { DrawioImageViewer } from "./DrawioImageViewer.js";
+import { SandboxStatusCard } from "./settings/SandboxStatusCard.js";
 
 type NotifyFn = (msg: string, type?: "error" | "success") => void;
 
@@ -46,6 +47,7 @@ export function SkillsPage({ notify }: SkillsPageProps) {
         <h1 className="page-header__title">技能中心</h1>
         <p className="page-header__subtitle">安装开源技能、管理已装技能，并支持从诊断会话自主沉淀新技能</p>
       </div>
+      <SandboxStatusCard notify={notify} />
       <div className="skills-tabs">
         {TABS.map((t) => (
           <button
