@@ -1,5 +1,6 @@
 import { Fragment, useState } from 'react'
 import type { ReactNode, RefObject } from 'react'
+import type { SessionAttachment } from '../../lib/api.js'
 import type { TimelineEvent } from '../../lib/types.js'
 import { MessageUser } from './MessageUser.js'
 import {
@@ -37,6 +38,8 @@ export interface ConversationProgress {
 
 interface ConversationProps {
   events: TimelineEvent[]
+  /** 当前会话 id：附件下载要带 token 调接口 */
+  sessionId?: string
   loading: boolean
   running?: boolean
   statusMessage?: string
@@ -69,6 +72,7 @@ type Entry =
 interface Block {
   key: string
   userMessage?: string
+  userAttachments?: SessionAttachment[]
   userTs?: string
   agentTs?: string
   entries: Entry[]
@@ -80,6 +84,7 @@ interface Block {
 
 export function Conversation({
   events,
+  sessionId,
   loading,
   running = false,
   statusMessage,
@@ -118,7 +123,12 @@ export function Conversation({
           return (
             <Fragment key={block.key}>
               {block.userMessage !== undefined && (
-                <MessageUser content={block.userMessage} time={block.userTs ? formatClock(block.userTs) : undefined} />
+                <MessageUser
+                  content={block.userMessage}
+                  time={block.userTs ? formatClock(block.userTs) : undefined}
+                  attachments={block.userAttachments}
+                  sessionId={sessionId}
+                />
               )}
               <div className="ui-agent-block">
                 <div className="ui-agent-block__head">
@@ -208,6 +218,7 @@ function buildBlocks(
       blockSeq += 1
       current = { key: `block-${blockSeq}-${event.id}`, entries: [], thinkCount: 0 }
       current.userMessage = String(p.message ?? p.content ?? '')
+      current.userAttachments = Array.isArray(p.attachments) ? (p.attachments as SessionAttachment[]) : []
       current.userTs = event.timestamp
       toolIndex.clear()
       continue

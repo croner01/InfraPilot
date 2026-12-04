@@ -66,3 +66,32 @@ test('诊断会话列表可以打开已有会话', async ({ page }) => {
     await expect(page.getByRole('button', { name: /技能 · / })).toBeVisible()
   }
 })
+
+test('输入区上传附件，随消息发出并显示在气泡里', async ({ page }) => {
+  await login(page)
+
+  const created = page.waitForResponse(
+    (res) => res.url().includes('/api/sessions') && res.request().method() === 'POST',
+  )
+  await page.getByRole('button', { name: /新建会话/ }).first().click()
+  expect((await created).status()).toBe(200)
+
+  await expect(page.locator('.composer__input')).toBeVisible({ timeout: 15_000 })
+
+  // 用内存文件，不依赖仓库里的样本
+  await page.locator('input[type=file]').setInputFiles({
+    name: 'smoke.log',
+    mimeType: 'text/plain',
+    buffer: Buffer.from('2026-12-04 OOMKilled order-api \n重启次数 3\n'),
+  })
+
+  const chip = page.locator('.composer__file')
+  await expect(chip).toContainText('smoke.log', { timeout: 20_000 })
+  // 只有附件、没有文字也必须能发
+  await expect(page.locator('.composer__send')).toBeEnabled()
+
+  await page.locator('.composer__send').click()
+  await expect(page.locator('.msg-file').first()).toContainText('smoke.log', { timeout: 20_000 })
+  // 发出去之后待发送区必须清空，否则用户以为下一轮还会带上
+  await expect(page.locator('.composer__file')).toHaveCount(0)
+})

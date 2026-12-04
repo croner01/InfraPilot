@@ -4200,3 +4200,97 @@ body {
   font-size: 11px;
   color: var(--text-tertiary);
 }
+
+/* 输入区附件：回形针、拖拽高亮、待发送 chips */
+.composer__attach {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text-3);
+  cursor: pointer;
+  transition: color 0.2s ease, background 0.2s ease;
+}
+
+.composer__attach:hover:not(:disabled) {
+  color: var(--accent-primary);
+  background: var(--accent-soft);
+}
+
+.composer__attach:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.composer--drag .composer__row {
+  border-color: var(--accent-primary);
+  box-shadow: 0 0 0 3px var(--accent-glow);
+}
+
+.composer__files {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin: 0 0 8px;
+}
+
+.composer__file {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 320px;
+  padding: 4px 8px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg-hover);
+  font-size: 12px;
+  color: var(--text);
+}
+
+.composer__file--pending {
+  opacity: 0.72;
+}
+
+.composer__file__badge {
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  color: var(--accent-primary);
+}
+
+.composer__file__name {
+  max-width: 180px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.composer__file__size {
+  color: var(--text-3);
+  font-size: 11px;
+}
+
+.composer__file__remove {
+  border: none;
+  background: transparent;
+  color: var(--text-3);
+  font-size: 14px;
+  line-height: 1;
+  padding: 0 2px;
+  cursor: pointer;
+}
+
+.composer__file__remove:hover {
+  color: var(--danger);
+}
+
+.composer__files-error {
+  font-size: 12px;
+  color: var(--danger);
+}

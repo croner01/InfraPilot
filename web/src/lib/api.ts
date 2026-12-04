@@ -172,8 +172,122 @@ export function updateSessionTitle(id: string, title: string, onError?: OnError)
   return request<{ ok: boolean; session: AgentSession }>(`/sessions/${id}`, { method: "PATCH", body: JSON.stringify({ title }) }, onError);
 }
 
+function postMessage(id: string, message: string, attachments: string[], onError?: OnError) {
+  // 只有附件、没有文字也允许发送：后端会给一句默认诉求，模型才知道要干什么
+  const body: Record<string, unknown> = { message };
+  if (attachments.length > 0) body.attachments = attachments;
+  return request<{ accepted: boolean; duplicate?: boolean }>(
+    `/sessions/${id}/messages`,
+    { method: "POST", body: JSON.stringify(body) },
+    onError,
+  );
+}
+
 export function sendMessage(id: string, message: string, onError?: OnError) {
-  return request<{ accepted: boolean }>(`/sessions/${id}/messages`, { method: "POST", body: JSON.stringify({ message }) }, onError);
+  return postMessage(id, message, [], onError);
+}
+
+/** 带附件的发送单独开一个函数：既有 6 处调用点保持原签名，不必逐个改。 */
+export function sendMessageWithAttachments(
+  id: string,
+  message: string,
+  attachments: string[],
+  onError?: OnError,
+) {
+  return postMessage(id, message, attachments, onError);
+}
+
+// -------------------- 会话附件 --------------------
+
+export type SessionAttachment = {
+  id: string;
+  name: string;
+  size: number;
+  kind: "text" | "table" | "document" | "capture" | "image" | "archive" | "binary";
+  kindLabel: string;
+  mime: string;
+  createdAt?: string;
+  /** 会话工作区内的相对路径，模型侧用它定位文件 */
+  workspacePath: string;
+};
+
+export type AttachmentUploadResult = {
+  attachments: SessionAttachment[];
+  errors: { name: string; error: string }[];
+};
+
+export function listAttachments(sessionId: string, onError?: OnError) {
+  return request<{ attachments: SessionAttachment[]; count: number }>(
+    `/sessions/${encodeURIComponent(sessionId)}/attachments`,
+    undefined,
+    onError,
+  );
+}
+
+/** 上传附件。走 multipart，不能复用 request()：那里固定写死了 JSON 头。 */
+export async function uploadAttachments(
+  sessionId: string,
+  files: File[],
+  onError?: OnError,
+): Promise<AttachmentUploadResult | undefined> {
+  try {
+    const token = getAuthToken();
+    const form = new FormData();
+    for (const file of files) form.append("files", file, file.name);
+    const res = await fetch(`${API_BASE}/sessions/${encodeURIComponent(sessionId)}/attachments`, {
+      method: "POST",
+      headers: token ? { Authorization: `Bearer ${token}` } : undefined,
+      body: form,
+    });
+    if (!res.ok) {
+      const text = await res.text().catch(() => "");
+      throw new Error(apiErrorMessage(text, `上传失败（HTTP ${res.status}）`));
+    }
+    return (await res.json()) as AttachmentUploadResult;
+  } catch (err) {
+    onError?.({ message: err instanceof Error ? err.message : String(err) });
+    return undefined;
+  }
+}
+
+export function deleteAttachment(sessionId: string, attachmentId: string, onError?: OnError) {
+  return request<{ ok: boolean }>(
+    `/sessions/${encodeURIComponent(sessionId)}/attachments/${encodeURIComponent(attachmentId)}`,
+    { method: "DELETE" },
+    onError,
+  );
+}
+
+/**
+ * 下载附件原文件。
+ *
+ * 不用直接的 <a href>：下载接口要 Bearer token，浏览器直接跳转不会带上 Authorization，
+ * 结果就是 401。这里先带 token 取 blob，再触发一次本地下载。
+ */
+export async function downloadAttachment(
+  sessionId: string,
+  attachment: { id: string; name: string },
+  onError?: OnError,
+): Promise<void> {
+  try {
+    const token = getAuthToken();
+    const res = await fetch(
+      `${API_BASE}/sessions/${encodeURIComponent(sessionId)}/attachments/${encodeURIComponent(attachment.id)}/download`,
+      { headers: token ? { Authorization: `Bearer ${token}` } : undefined },
+    );
+    if (!res.ok) throw new Error(`下载失败（HTTP ${res.status}）`);
+    const blob = await res.blob();
+    const href = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = href;
+    link.download = attachment.name;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    URL.revokeObjectURL(href);
+  } catch (err) {
+    onError?.({ message: err instanceof Error ? err.message : String(err) });
+  }
 }
 
 export type CancelSessionResult = {

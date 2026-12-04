@@ -24,9 +24,18 @@ import {
   deleteSession,
   updateSessionTitle,
   decideApproval,
+  deleteAttachment,
+  sendMessageWithAttachments,
+  uploadAttachments,
   wsUrl,
 } from "./lib/api.js";
-import type { LlmModelGroup, OnError, SessionAllowEntry, SkillPackageInfo } from "./lib/api.js";
+import type {
+  LlmModelGroup,
+  OnError,
+  SessionAllowEntry,
+  SessionAttachment,
+  SkillPackageInfo,
+} from "./lib/api.js";
 import { ArtifactsPanel, AuditPanel, CapabilitiesPanel, MetricsPanel, PlanPanel, RemediationPanel } from "./components/panels/SessionPanels.js";
 import { AppGallery, type AppTemplate } from "./components/AppGallery.js";
 import { JumpToLatest } from "./components/conversation/JumpToLatest.js";
@@ -45,6 +54,7 @@ import { SessionColumn } from "./components/console/SessionColumn.js";
 import { Workspace } from "./components/console/Workspace.js";
 import { RightPanel, defaultPanelForStatus, type PanelTab } from "./components/console/RightPanel.js";
 import { ComposerOptions } from "./components/console/ComposerOptions.js";
+import { AttachmentChips } from "./components/console/AttachmentChips.js";
 import { ConclusionCard } from "./components/conclusion/ConclusionCard.js";
 import { EvidenceList } from "./components/panels/EvidenceList.js";
 import { AlertCenter } from "./components/alerts/AlertCenter.js";
@@ -99,6 +109,12 @@ export default function App() {
   const [currentId, setCurrentId] = useState<string | null>(storedUi.currentId ?? null);
   const [events, setEvents] = useState<TimelineEvent[]>([]);
   const [input, setInput] = useState("");
+  // 待发送附件：只放「本轮还没发出去」的文件，发完即清空（文件仍留在会话里）
+  const [pendingFiles, setPendingFiles] = useState<SessionAttachment[]>([]);
+  const [uploadingFiles, setUploadingFiles] = useState<string[]>([]);
+  const [uploadError, setUploadError] = useState<string | null>(null);
+  const [dragActive, setDragActive] = useState(false);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [search, setSearch] = useState("");
   const [loading, setLoading] = useState(false);
   const [stopping, setStopping] = useState(false);
@@ -149,7 +165,11 @@ export default function App() {
   // 否则输入框与「思考中」暗示任务还在推进，用户只能干等。
   const sessionStalled = !!currentSession?.stalled;
   const liveRunning = !!currentSession && RUNNING_STATUSES.has(currentSession.status);
-  const running = liveRunning && !sessionStalled;
+  // 刚建出来的会话状态就是 intake，但一轮都还没跑过。这种「空会话」如果按 running 处理，
+  // 输入框会被锁成「停止执行」，连发送按钮都没有 —— 新建会话后只能靠回车盲发。
+  // 以「有没有出现过用户消息」作为轮次是否真的开始的判据。
+  const turnStarted = events.some((e) => e.type === "user_message");
+  const running = liveRunning && !sessionStalled && turnStarted;
   const statusMessage = currentSession ? STATUS_MESSAGE[currentSession.status] : undefined;
   // 进度取「事件流 / 会话状态」中更靠后的阶段：事件实时到达，状态可能滞后一轮刷新
   const sessionProgress = progressFromEvents(
@@ -387,19 +407,64 @@ export default function App() {
     await refreshSessions();
   };
 
+  // 切会话就清空待发送附件：附件挂在某个会话下，带到另一个会话只会让人误会
+  useEffect(() => {
+    setPendingFiles([]);
+    setUploadingFiles([]);
+    setUploadError(null);
+    setDragActive(false);
+  }, [currentId]);
+
+  const handleFiles = async (files: FileList | File[] | null) => {
+    if (!currentId) {
+      notify("请先新建或选择一个会话，再上传附件");
+      return;
+    }
+    const list = Array.from(files ?? []).filter((f) => f.size > 0);
+    if (list.length === 0) return;
+
+    setUploadError(null);
+    setUploadingFiles(list.map((f) => f.name));
+    const res = await uploadAttachments(currentId, list, (err) => setUploadError(err.message));
+    setUploadingFiles([]);
+    if (!res) return;
+
+    if (res.errors.length > 0) {
+      setUploadError(res.errors.map((e) => `${e.name}：${e.error}`).join("；"));
+    }
+    setPendingFiles((prev) => {
+      const seen = new Set(prev.map((f) => f.id));
+      return [...prev, ...res.attachments.filter((a) => !seen.has(a.id))];
+    });
+  };
+
+  const handleRemoveFile = (id: string) => {
+    if (!currentId) return;
+    // 乐观移除：文件已经传上去了，先让界面干净，服务端失败再提示
+    setPendingFiles((prev) => prev.filter((f) => f.id !== id));
+    void deleteAttachment(currentId, id, (err) => notify(err.message));
+  };
+
   // 发送闸门用 ref 而不是 loading state：state 更新是异步的，
   // 回车 + 点按钮连击时两次调用都会读到「还没 loading」，把同一条消息发两轮。
   const sendingRef = useRef(false);
 
   const handleSend = async () => {
-    if (!currentId || !input.trim() || sendingRef.current) return;
+    if (!currentId || (!input.trim() && pendingFiles.length === 0) || sendingRef.current) return;
     sendingRef.current = true;
     const text = input.trim();
+    const sentFiles = pendingFiles;
+    const attachmentIds = sentFiles.map((f) => f.id);
     // 先清空再 await：即使有第二次触发，也拿不到同一段文本
     setInput("");
+    setPendingFiles([]);
     setLoading(true);
     try {
-      await sendMessage(currentId, text, (err) => notify(err.message));
+      await sendMessageWithAttachments(currentId, text, attachmentIds, (err) => {
+        notify(err.message);
+        // 发送失败把附件退回输入区，别逼用户重传
+        setPendingFiles(sentFiles);
+      });
     } finally {
       sendingRef.current = false;
       setLoading(false);
@@ -931,6 +996,7 @@ export default function App() {
                 )}
                 <div className="main__content main__content--chat">
                   <Conversation
+                    sessionId={currentId ?? undefined}
                     events={events}
                     loading={loading && events.length === 0}
                     running={running}
@@ -965,17 +1031,75 @@ export default function App() {
                   />
                   {!chatStuck && <JumpToLatest newCount={chatNewCount} onClick={scrollToLatest} />}
                 </div>
-                <div className="composer">
+                <div
+                  className={dragActive ? "composer composer--drag" : "composer"}
+                  onDragOver={(e) => {
+                    if (e.dataTransfer.types.includes("Files")) {
+                      e.preventDefault();
+                      setDragActive(true);
+                    }
+                  }}
+                  onDragLeave={() => setDragActive(false)}
+                  onDrop={(e) => {
+                    e.preventDefault();
+                    setDragActive(false);
+                    void handleFiles(e.dataTransfer.files);
+                  }}
+                >
+                    <AttachmentChips
+                      files={pendingFiles}
+                      uploading={uploadingFiles}
+                      error={uploadError}
+                      onRemove={handleRemoveFile}
+                    />
                     <div className="composer__row">
+                      <button
+                        type="button"
+                        className="composer__attach"
+                        title="添加附件（也可拖拽文件到输入区，或直接粘贴）"
+                        aria-label="添加附件"
+                        onClick={() => fileInputRef.current?.click()}
+                        disabled={!currentId || uploadingFiles.length > 0}
+                      >
+                        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" aria-hidden>
+                          <path
+                            d="M21 12.5 12.5 21a5 5 0 0 1-7-7l8-8a3.5 3.5 0 0 1 5 5l-8 8a2 2 0 0 1-3-3l7-7"
+                            stroke="currentColor"
+                            strokeWidth="1.7"
+                            strokeLinecap="round"
+                            strokeLinejoin="round"
+                          />
+                        </svg>
+                      </button>
+                      <input
+                        ref={fileInputRef}
+                        type="file"
+                        multiple
+                        hidden
+                        onChange={(e) => {
+                          void handleFiles(e.target.files);
+                          // 清空 value：连续选同一个文件也要能触发变更
+                          e.target.value = "";
+                        }}
+                      />
                       <input
                         className="composer__input"
                         placeholder={
                           running
                             ? "任务执行中，输入内容可实时引导智能体（回车追加）…"
-                            : "继续追问，或让我整理变更单…"
+                            : pendingFiles.length > 0
+                              ? "说说这些附件要处理什么，直接回车发送…"
+                              : "继续追问，或让我整理变更单…（可拖拽/粘贴文件）"
                         }
                         value={input}
                         onChange={(e) => setInput(e.target.value)}
+                        onPaste={(e) => {
+                          const files = Array.from(e.clipboardData.files ?? []);
+                          if (files.length > 0) {
+                            e.preventDefault();
+                            void handleFiles(files);
+                          }
+                        }}
                         onKeyDown={(e) => {
                           if (e.key === "Enter" && !e.shiftKey) {
                             e.preventDefault();
@@ -998,7 +1122,11 @@ export default function App() {
                           </svg>
                         </button>
                       ) : (
-                        <button className="composer__send" onClick={handleSend} disabled={!input.trim() || loading}>
+                        <button
+                          className="composer__send"
+                          onClick={handleSend}
+                          disabled={(!input.trim() && pendingFiles.length === 0) || loading || uploadingFiles.length > 0}
+                        >
                           发送
                         </button>
                       )}
