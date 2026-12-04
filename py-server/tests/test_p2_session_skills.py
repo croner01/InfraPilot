@@ -120,3 +120,20 @@ def test_skills_update_event_is_emitted(client: TestClient) -> None:
     updates = [e for e in events if e["type"] == "skills_update"]
     assert updates, "缺少 skills_update 事件，前端无法在别的标签页同步"
     assert updates[-1]["payload"]["pinnedSkills"] == names
+
+
+def test_session_list_carries_pinned_skills(client: TestClient) -> None:
+    """列表接口必须带技能字段。
+
+    前端切会话时靠列表里的 pinnedSkills 回填「技能」pill；只留详情接口带的话，
+    刷新页面就会把「已指定 docx」显示成「自动」，用户以为没指定、后端却仍在独占。
+    """
+    names = _enabled_skills(1)
+    sid = client.post("/api/sessions", json={"title": "列表带技能", "skills": names}).json()["id"]
+
+    rows = client.get("/api/sessions").json()
+    row = next(r for r in rows if r["id"] == sid)
+    assert row["pinnedSkills"] == names
+    assert row["activeSkills"] == []
+    # 内部快照不能顺着列表接口漏出去
+    assert "state_json" not in row

@@ -177,8 +177,30 @@ def get_session(session_id: str) -> Optional[AgentSession]:
     return session
 
 
+def _skill_list(row: dict, column: str) -> list[str]:
+    """把 json_extract 出来的 JSON 文本还原成字符串列表。
+
+    老会话的 state_json 里可能没有这两个键（字段是后加的），
+    或者历史数据被手工改坏过——一律降级成空列表，不让列表接口 500。
+    """
+    import json as _json
+
+    raw = row.pop(column, None)
+    if not raw:
+        return []
+    try:
+        value = _json.loads(raw)
+    except (TypeError, ValueError):
+        return []
+    return [str(item) for item in value] if isinstance(value, list) else []
+
+
 def list_session_summaries() -> list[dict]:
-    return db.list_sessions()
+    rows = db.list_sessions()
+    for row in rows:
+        row["activeSkills"] = _skill_list(row, "active_skills")
+        row["pinnedSkills"] = _skill_list(row, "pinned_skills")
+    return rows
 
 
 def update_session(session_id: str, mutator: Callable[[AgentSession], None]) -> AgentSession:

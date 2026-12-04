@@ -371,8 +371,13 @@ _LAST_EVENT_COLUMNS = (
 
 
 def list_sessions() -> list[dict[str, Any]]:
+    # 技能字段只在 state_json 里，不 select 出来前端就无从回填：
+    # 会话列表要显示「用了哪些技能」，切会话时也要靠它恢复「技能」pill 的选中态。
+    # 50 行做两次 json_extract 的开销可以忽略，远小于逐条查详情的 N+1。
     rows = query_all(
-        "SELECT id, title, status, created_at, updated_at, last_error, " + _LAST_EVENT_COLUMNS +
+        "SELECT id, title, status, created_at, updated_at, last_error, "
+        "json_extract(state_json, '$.activeSkills') AS active_skills, "
+        "json_extract(state_json, '$.pinnedSkills') AS pinned_skills, " + _LAST_EVENT_COLUMNS +
         " FROM sessions ORDER BY updated_at DESC LIMIT 50"
     )
     return [dict(r) for r in rows]
