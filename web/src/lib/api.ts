@@ -216,14 +216,6 @@ export type AttachmentUploadResult = {
   errors: { name: string; error: string }[];
 };
 
-export function listAttachments(sessionId: string, onError?: OnError) {
-  return request<{ attachments: SessionAttachment[]; count: number }>(
-    `/sessions/${encodeURIComponent(sessionId)}/attachments`,
-    undefined,
-    onError,
-  );
-}
-
 /** 上传附件。走 multipart，不能复用 request()：那里固定写死了 JSON 头。 */
 export async function uploadAttachments(
   sessionId: string,
