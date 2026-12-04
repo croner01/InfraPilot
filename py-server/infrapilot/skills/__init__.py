@@ -20,7 +20,6 @@ _MODULES = {
     "prom": "infrapilot.skills.prom",
     "trace": "infrapilot.skills.trace",
     "knowledge": "infrapilot.skills.knowledge",
-    "topology": "infrapilot.skills.topology",
     "openstack": "infrapilot.skills.openstack",
     "drawio": "infrapilot.skills.drawio",
     "skills": "infrapilot.skills.packages",

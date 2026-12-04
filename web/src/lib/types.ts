@@ -223,8 +223,3 @@ export interface Alert {
   resolvedAt?: string;
 }
 
-export interface LogEntry {
-  timestamp: string;
-  level: string;
-  message: string;
-}

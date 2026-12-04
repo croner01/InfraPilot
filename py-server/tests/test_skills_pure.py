@@ -176,9 +176,25 @@ def test_packages_list_installed():
     assert "skills" in result.data
 
 
-def test_placeholder_skills_stub():
-    topo_result = run(skills.dispatch("topology", "x", {}))
-    assert topo_result.success is False and "尚未实现" in topo_result.error
+def test_no_placeholder_skill_registered():
+    """空壳技能已摘除，且注册表里不许再出现「注册了却没有工具」的模块。
+
+    topology 曾是空壳：TOOLS=[]，dispatch 一律回「尚未实现」。这种模块最坏的地方
+    不是不能用，而是技能市场与策略引擎会把它当成已实现能力列出来，用户点进去
+    才发现什么都没有。它的真实实现（/api/topology）在 infrapilot/topology.py，
+    与技能注册表是两回事，那边有独立的路由测试守着。
+    """
+    names = skills.implemented_skills()
+    assert "topology" not in names
+
+    # 每个注册的 skill 都必须真的产出工具
+    empty = sorted(name for name in names if not skills._load(name)[0])
+    assert empty == [], f"仍有空壳技能：{empty}"
+
+    # 已摘除的 skill 不能再被 dispatch 进去
+    gone = run(skills.dispatch("topology", "x", {}))
+    assert gone.success is False
+    assert "未知skill" in gone.error
 
 
 # -------------------- trace (P2) --------------------

@@ -2,7 +2,7 @@
 // API Client — 前端统一封装，带错误提示回调
 // ============================================================================
 
-import type { AgentSession, SessionPolicy, TimelineEvent, Alert, LogEntry, ServiceHealth } from "./types.js";
+import type { AgentSession, SessionPolicy, TimelineEvent, Alert, ServiceHealth } from "./types.js";
 import { apiErrorMessage } from "./api-error.js";
 
 // 默认走同源 /api，由 vite dev proxy 或 nginx 反代到后端；
@@ -311,72 +311,11 @@ export function fetchSessionUsage(sessionId: string, onError?: OnError) {
   return request<SessionUsage>(`/usage/sessions/${encodeURIComponent(sessionId)}`, undefined, onError);
 }
 
-export function fetchModelPrices(onError?: OnError) {
-  return request<{ prices: UsageModelPrice[] }>("/config/model-prices", undefined, onError);
-}
-
 export function saveModelPrices(prices: UsageModelPrice[], onError?: OnError) {
   return request<{ ok: boolean; prices: UsageModelPrice[] }>("/config/model-prices", {
     method: "PUT",
     body: JSON.stringify({ prices }),
   }, onError);
-}
-
-export function fetchObjectLogs(
-  namespace: string,
-  name: string,
-  options?: { since?: string; limit?: number },
-  onError?: OnError,
-) {
-  const qs = new URLSearchParams();
-  if (options?.since) qs.set('since', options.since);
-  if (options?.limit) qs.set('limit', String(options.limit));
-  const suffix = qs.toString() ? `?${qs.toString()}` : '';
-  return request<{ logs: LogEntry[] }>(`/objects/${namespace}/${name}/logs${suffix}`, undefined, onError);
-}
-
-export function fetchPodState(onError?: OnError) {
-  return request<any>("/demo/pod-state", undefined, onError);
-}
-
-export function resetDemoScenario(onError?: OnError) {
-  return request<{ ok: boolean }>("/demo/restart-scenario", { method: "POST" }, onError);
-}
-
-export type PodEvent = {
-  time: string;
-  type: "Normal" | "Warning";
-  reason: string;
-  message: string;
-};
-
-export type PodResource = { limits?: Record<string, string>; requests?: Record<string, string> };
-
-export type PodInfo = {
-  name: string;
-  namespace: string;
-  status: string;
-  restartCount: number;
-  ready: boolean;
-  podIp?: string;
-  nodeName?: string;
-  startedAt?: string;
-  lastState?: { reason: string; exitCode: number; finishedAt: string; startedAt?: string };
-  resources?: PodResource;
-  containerName?: string;
-  uid?: string;
-  ownerDeployment?: string;
-};
-
-export function listPods(namespace?: string, abnormalOnly?: boolean, onError?: OnError) {
-  const qs = new URLSearchParams();
-  if (namespace) qs.set("namespace", namespace);
-  if (abnormalOnly) qs.set("abnormalOnly", "true");
-  return request<{ pods: PodInfo[] }>(`/k8s/pods?${qs.toString()}`, undefined, onError);
-}
-
-export function getPodDetail(namespace: string, name: string, onError?: OnError) {
-  return request<{ pod: PodInfo; events: PodEvent[] }>(`/k8s/pods/${namespace}/${name}`, undefined, onError);
 }
 
 export type LogBackend = ElkBackend | ClickHouseBackend | GenericBackend;
@@ -505,10 +444,6 @@ export function deleteMemory(id: string, onError?: OnError) {
 
 export function fetchLogSystems(onError?: OnError) {
   return request<{ systems: LogBackend[] }>("/config/log-systems", undefined, onError);
-}
-
-export function updateLogSystems(systems: LogBackend[], onError?: OnError) {
-  return request<{ systems: LogBackend[] }>("/config/log-systems", { method: "PUT", body: JSON.stringify({ systems }) }, onError);
 }
 
 export function upsertLogSystem(system: LogBackend, onError?: OnError) {
@@ -765,10 +700,6 @@ export function promRangeQuery(id: string, query: string, opts?: { start?: strin
   return request<PromQueryResponse>(`/data-sources/prom/${id}/query-range`, { method: "POST", body: JSON.stringify({ query, ...opts }) }, onError);
 }
 
-export function promLabelValues(id: string, label: string, onError?: OnError) {
-  return request<{ ok: boolean; values: string[]; error?: string }>(`/data-sources/prom/${id}/labels/${encodeURIComponent(label)}`, undefined, onError);
-}
-
 export function dbQuery(id: string, sql: string, onError?: OnError) {
   return request<DbQueryResponse>(`/data-sources/db/${id}/query`, { method: "POST", body: JSON.stringify({ sql }) }, onError);
 }
@@ -859,13 +790,6 @@ export interface SkillPackageInfo {
   missingNote?: string;
 }
 
-export interface CuratedSkill {
-  name: string;
-  repo: string;
-  path: string;
-  description: string;
-}
-
 /** 市场里的一个技能：`installed` 来自服务端注册表，不是「有没有被收录」 */
 export interface MarketSkill {
   name: string;
@@ -938,10 +862,6 @@ export function refreshMcpServers(onError?: OnError) {
 
 export function listSkills(onError?: OnError) {
   return request<{ skills: SkillPackageInfo[] }>("/skills", undefined, onError);
-}
-
-export function listCuratedSkills(onError?: OnError) {
-  return request<{ skills: CuratedSkill[] }>("/skills/curated", undefined, onError);
 }
 
 export function listSkillMarket(onError?: OnError) {
