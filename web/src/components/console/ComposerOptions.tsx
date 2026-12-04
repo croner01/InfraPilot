@@ -1,16 +1,35 @@
 import { useEffect, useState } from "react";
 import type { LlmModelGroup, SessionAllowEntry } from "../../lib/api.js";
-import type { ApprovalMode, ExecutionScope, SessionPolicy } from "../../lib/types.js";
+import type { ApprovalMode, ExecutionScope, SessionPolicy, TaskMode } from "../../lib/types.js";
 
 /**
- * 输入框下方的三个选项 pill —— 之前只是「说明标签」，点了不会有任何作用。
+ * 输入框下方的选项 pill —— 之前只是「说明标签」，点了不会有任何作用。
  * 现在每个 pill 都是真开关：
+ *  - 模式：本会话按诊断协议还是通用任务协议回答（auto 由后端按消息判定）
  *  - 审批：变更类调用要多少人工确认（confirm / auto / strict）
  *  - 执行：变更类调用是否允许（allow / readonly 锁定）
  *  - 模型：本会话用哪个模型（覆盖系统默认，跟随会话持久化）
  */
 
-type PopKey = "approval" | "scope" | "model";
+type PopKey = "mode" | "approval" | "scope" | "model";
+
+export const MODE_OPTIONS: { id: TaskMode; label: string; hint: string }[] = [
+  { id: "auto", label: "自动", hint: "按消息判定：排查故障走诊断协议，写文档/方案走通用协议" },
+  { id: "diagnosis", label: "诊断", hint: "强制 SRE 诊断协议：诊断计划 → 证据 → 根因结论" },
+  { id: "general", label: "通用", hint: "强制通用任务协议：直接交付结果，不输出诊断报告段落" },
+];
+
+const MODE_LABEL: Record<TaskMode, string> = {
+  auto: "自动",
+  diagnosis: "诊断",
+  general: "通用",
+};
+
+const MODE_DOT: Record<TaskMode, string> = {
+  auto: "var(--text-tertiary)",
+  diagnosis: "var(--warn)",
+  general: "var(--accent-primary)",
+};
 
 export const APPROVAL_OPTIONS: { id: ApprovalMode; label: string; hint: string }[] = [
   { id: "confirm", label: "需确认", hint: "medium 及以上风险逐次人工确认（默认）" },
@@ -87,6 +106,57 @@ export function ComposerOptions({
 
   return (
     <div className="composer__opts">
+      <span className="composer__pill-wrap">
+        <button
+          type="button"
+          className={open === "mode" ? "composer__pill composer__pill--open" : "composer__pill"}
+          aria-expanded={open === "mode"}
+          aria-haspopup="dialog"
+          disabled={disabled}
+          title="任务模式：按诊断协议排查，还是按通用协议交付内容"
+          onPointerDown={(e) => e.stopPropagation()}
+          onClick={() => toggle("mode")}
+        >
+          <span className="composer__dot" style={{ background: MODE_DOT[policy.taskMode ?? "auto"] }} />
+          模式 · {MODE_LABEL[policy.taskMode ?? "auto"]}
+          <span className="composer__caret">▾</span>
+        </button>
+        {open === "mode" && (
+          <div
+            className="composer__pop"
+            role="dialog"
+            aria-label="任务模式"
+            onPointerDown={(e) => e.stopPropagation()}
+          >
+            <div className="composer__pop-title">任务模式</div>
+            {MODE_OPTIONS.map((option) => (
+              <button
+                key={option.id}
+                type="button"
+                className={
+                  (policy.taskMode ?? "auto") === option.id
+                    ? "composer__option composer__option--active"
+                    : "composer__option"
+                }
+                aria-pressed={(policy.taskMode ?? "auto") === option.id}
+                onClick={() => choose({ taskMode: option.id })}
+              >
+                <span className="composer__option-title">
+                  {option.label}
+                  {(policy.taskMode ?? "auto") === option.id && (
+                    <span className="composer__option-check">✓</span>
+                  )}
+                </span>
+                <span className="composer__option-hint">{option.hint}</span>
+              </button>
+            ))}
+            <p className="composer__pop-note">
+              自动模式下由后端按消息判定；手动锁定后本会话不再自动切换。
+            </p>
+          </div>
+        )}
+      </span>
+
       <span className="composer__pill-wrap">
         <button
           type="button"

@@ -47,6 +47,7 @@ _STATE_MAP = {
     "remediating": "working",
     "awaiting_approval": "input-required",
     "concluded": "completed",
+    "completed": "completed",
     "closed": "canceled",
 }
 
@@ -193,7 +194,7 @@ def _final_state(session: Any, *, canceled: bool) -> str:
     status = getattr(session, "status", "") or ""
     if status == "awaiting_approval":
         return "input-required"
-    if status in ("concluded", "closed"):
+    if status in ("concluded", "completed", "closed"):
         return "completed"
     return _STATE_MAP.get(status, "completed")
 

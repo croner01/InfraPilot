@@ -21,6 +21,24 @@ from .sessions import (
     update_session,
 )
 from .skill_packages import select_skills_for_turn, to_skill_doc
+from .task_mode import resolve as resolve_task_mode
+
+# 会话中途换任务模式时，system prompt（第一条消息）已经写死在历史里，换不掉；
+# 因此补一条模式切换说明，明确本轮按哪套契约回答 —— 否则模型会继续输出诊断报告段落。
+_MODE_SWITCH_NOTES = {
+    "general": (
+        "# 本轮任务模式：通用任务\n"
+        "用户本轮的诉求是产出内容或成品（文档 / 报告 / 方案 / 代码 / 分析），不是排查线上故障。\n"
+        "- 直接给结果，用 Markdown 组织；**不要**输出「【诊断计划】」「【假设列表】」「【反证检查】」「【根因分析结论】」这类诊断段落。\n"
+        "- 需要素材时可以调用只读工具取证；变更类工具仍走人工审批，不得声称已经生效。\n"
+        "- 若上一轮是诊断，就以会话里已有的证据与结论为素材，不要重新排查一遍。"
+    ),
+    "diagnosis": (
+        "# 本轮任务模式：故障诊断\n"
+        "用户本轮在处理线上问题，请回到诊断协议：先输出【诊断计划】，调用只读工具收集证据，"
+        "形成并验证假设，最后输出【根因分析结论】（含置信度与证据要点）。"
+    ),
+}
 
 
 def _finalize_cancel(session_id: str, message: str) -> None:
@@ -96,20 +114,37 @@ async def _start_agent_turn_locked(session_id: str, user_message: str) -> None:
 
     checkpoint = load_checkpoint(session_id)
     if checkpoint is not None:
-        selected = select_skills_for_turn(user_message, session.activeSkills or [])
+        mode = resolve_task_mode(session, user_message)
+        previous_mode = session.resolvedTaskMode
+        selected = select_skills_for_turn(
+            user_message, session.activeSkills or [], task_mode=mode
+        )
         skill_context = build_skill_context([to_skill_doc(p) for p in selected])
         if skill_context:
             checkpoint.history.append(
                 {
                     "role": "system",
-                    "content": f"# 本轮技能更新（替代之前的技能选择；会话历史保持完整）\n\n{skill_context}",
+                    "content": f"# 本轮技能更新（本轮技能选择如下；未列出的技能本轮不强制生效）\n\n{skill_context}",
                 }
             )
-        update_session(session_id, lambda s: setattr(s, "activeSkills", [p.name for p in selected]))
+        # 模式变了就补一条切换说明：system prompt 换不掉，只能在历史里显式声明本轮契约
+        if previous_mode and previous_mode != mode:
+            checkpoint.history.append({"role": "system", "content": _MODE_SWITCH_NOTES[mode]})
+            emit_event(session_id, "status", {"status": session.status, "taskMode": mode})
+
+        def _apply_skills(s) -> None:
+            s.activeSkills = [p.name for p in selected]
+            s.resolvedTaskMode = mode
+
+        update_session(session_id, _apply_skills)
         emit_event(
             session_id,
             "skills_activated",
-            {"skills": [p.name for p in selected], "previous": session.activeSkills or []},
+            {
+                "skills": [p.name for p in selected],
+                "previous": session.activeSkills or [],
+                "taskMode": mode,
+            },
         )
         checkpoint.history.append({"role": "user", "content": user_message})
         checkpoint.iteration = 0

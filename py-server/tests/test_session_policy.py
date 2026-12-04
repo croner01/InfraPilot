@@ -81,16 +81,30 @@ def test_policy_endpoint_roundtrip(client):
     res = client.post(f"/api/sessions/{sid}/policy", json={"approvalMode": "auto", "scope": "readonly"})
     assert res.status_code == 200
     body = res.json()
-    assert body["policy"] == {"approvalMode": "auto", "scope": "readonly", "model": None}
+    assert body["policy"] == {
+        "approvalMode": "auto",
+        "scope": "readonly",
+        "model": None,
+        "taskMode": "auto",
+    }
     assert body["session"]["policy"]["approvalMode"] == "auto"
     # 落库后重新读取仍是同一份策略（state_json 持久化）
     assert client.get(f"/api/sessions/{sid}").json()["policy"]["scope"] == "readonly"
+
+
+def test_policy_endpoint_roundtrip_task_mode(client):
+    sid = client.post("/api/sessions", json={"title": "任务模式"}).json()["id"]
+    body = client.post(f"/api/sessions/{sid}/policy", json={"taskMode": "general"}).json()
+    assert body["policy"]["taskMode"] == "general"
+    # 手动锁定后落到 state_json，重开会话仍然是通用模式
+    assert client.get(f"/api/sessions/{sid}").json()["policy"]["taskMode"] == "general"
 
 
 def test_policy_endpoint_rejects_unknown_values(client):
     sid = client.post("/api/sessions", json={"title": "策略校验"}).json()["id"]
     assert client.post(f"/api/sessions/{sid}/policy", json={"approvalMode": "yolo"}).status_code == 400
     assert client.post(f"/api/sessions/{sid}/policy", json={"scope": "write"}).status_code == 400
+    assert client.post(f"/api/sessions/{sid}/policy", json={"taskMode": "freeform"}).status_code == 400
     assert client.post(f"/api/sessions/{sid}/policy", json={"model": "gpt-不存在"}).status_code == 400
 
 

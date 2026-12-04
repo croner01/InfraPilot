@@ -93,4 +93,17 @@ describe('ComposerOptions', () => {
 
     expect(props.onRemoveAllow).toHaveBeenCalledWith('interpreter', 'run_python')
   })
+
+  it('shows the task mode pill and locks the session to general', async () => {
+    const user = userEvent.setup()
+    const props = setup()
+
+    // 未设置 taskMode 的老会话按 auto 展示
+    await user.click(screen.getByRole('button', { name: /模式 · 自动/ }))
+    expect(screen.getByRole('dialog', { name: '任务模式' })).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: /^通用/ }))
+
+    expect(props.onPolicyChange).toHaveBeenCalledWith({ taskMode: 'general' })
+    expect(screen.queryByRole('dialog', { name: '任务模式' })).not.toBeInTheDocument()
+  })
 })

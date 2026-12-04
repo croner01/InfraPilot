@@ -16,6 +16,7 @@ const statusMeta: Record<string, { label: string; tone: 'success' | 'warn' | 'ac
   concluded: { label: '已修复 · 待观察', tone: 'success' },
   remediating: { label: '修复执行中', tone: 'warn' },
   closed: { label: '已归档', tone: 'info' },
+  completed: { label: '已完成', tone: 'success' },
   awaiting_approval: { label: '待审批', tone: 'warn' },
 }
 

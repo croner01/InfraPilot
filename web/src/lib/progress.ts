@@ -39,6 +39,7 @@ const PHASE_BY_STATUS: Record<string, { key: TrackStepKey; percent: number }> = 
   remediating: { key: 'remediate', percent: 75 },
   reflecting: { key: 'archive', percent: 90 },
   concluded: { key: 'archive', percent: 100 },
+  completed: { key: 'archive', percent: 100 },
   closed: { key: 'archive', percent: 100 },
 }
 

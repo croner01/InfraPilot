@@ -11,12 +11,23 @@ from typing import Any, Optional
 
 from . import db
 from .embedder import InMemoryEmbeddingStore, create_embedder
+from .task_mode import is_followup
 
 ALWAYS_ON_SKILLS = ["sre-systematic-debugging"]
+# 按任务模式区分常挂技能：诊断协议对写文档是纯噪音，通用任务不挂它。
+# 结构留成 map 而不是一个列表，是为了以后给 general 模式挂"通用任务方法论"时不用再改调用方。
+ALWAYS_ON_SKILLS_BY_MODE: dict[str, list[str]] = {
+    "diagnosis": ALWAYS_ON_SKILLS,
+    "general": [],
+}
 MAX_SKILLS_PER_TURN = 4
 # 相关性阈值：TF-IDF 对任何中文 query 都会给出非零分，用 0 等于不设门槛，
 # 会把无关技能（如某集群专用的存储技能）注入 prompt 并把排查带偏。
 MIN_SKILL_SCORE = 0.12
+
+
+def always_on_for(task_mode: str) -> list[str]:
+    return ALWAYS_ON_SKILLS_BY_MODE.get(task_mode, ALWAYS_ON_SKILLS)
 
 _FRONTMATTER_RE = re.compile(r"^([a-zA-Z0-9_-]+):\s*(.*)$")
 
@@ -205,13 +216,47 @@ def to_skill_doc(p: SkillPackage) -> dict[str, str]:
     return {"name": p.name, "description": p.frontmatter["description"], "body": p.body}
 
 
-def select_skills_for_turn(query: str, previous: list[str]) -> list[SkillPackage]:
+def select_skills_for_turn(
+    query: str,
+    previous: list[str],
+    pinned: Optional[list[str]] = None,
+    task_mode: str = "diagnosis",
+) -> list[SkillPackage]:
+    """选本轮要注入的技能正文。
+
+    三档来源，优先级从高到低：
+    1. `pinned`：调用方明确指定的技能（子 Agent / 定时任务预置）。给了就**独占**，
+       不再叠加自动召回 —— 指定了却混进别的技能，等于没指定。
+    2. 追问（"继续"/"然后呢"）：沿用上一轮的技能。这类消息没有新主题，
+       重算 TF-IDF 相似度必然掉到阈值以下，会让领域技能在追问时凭空消失。
+    3. 正常召回：always-on（按任务模式）+ 上一轮仍相关的 + 本轮命中的。
+    """
     skill_store.init()
+    by_name = {p.name: p for p in skill_store.list()}
+    always_on = [by_name[n] for n in always_on_for(task_mode) if n in by_name and by_name[n].enabled]
+
+    def _merge(candidates: list[Optional[SkillPackage]]) -> list[SkillPackage]:
+        merged: list[SkillPackage] = []
+        seen: set[str] = set()
+        for p in candidates:
+            if p is None or not p.enabled or p.name in seen:
+                continue
+            seen.add(p.name)
+            merged.append(p)
+            if len(merged) >= MAX_SKILLS_PER_TURN:
+                break
+        return merged
+
+    if pinned:
+        # 显式指定：always-on 仍保留（诊断方法论是安全边界），其余一律不掺
+        chosen = _merge([*always_on, *[by_name.get(n) for n in pinned]])
+        return chosen
+
+    if previous and is_followup(query):
+        return _merge([*always_on, *[by_name.get(n) for n in previous]])
+
     recalled = skill_store.recall(query, 3)
     positive = [(p, s) for p, s in recalled if s >= MIN_SKILL_SCORE]
-    by_name = {p.name: p for p in skill_store.list()}
-
-    always_on = [by_name[n] for n in ALWAYS_ON_SKILLS if n in by_name and by_name[n].enabled]
     relevant = {p.name for p in always_on} | {p.name for p, _ in positive}
 
     ordered: list[Optional[SkillPackage]] = [
@@ -219,17 +264,5 @@ def select_skills_for_turn(query: str, previous: list[str]) -> list[SkillPackage
         *[by_name.get(n) for n in previous],
         *[by_name.get(p.name) for p, _ in positive],
     ]
-
-    merged: list[SkillPackage] = []
-    seen: set[str] = set()
-    for p in ordered:
-        if p is None or not p.enabled or p.name in seen:
-            continue
-        # previous 中的技能只有仍与本轮 query 相关才保留
-        if p.name in previous and p.name not in relevant:
-            continue
-        seen.add(p.name)
-        merged.append(p)
-        if len(merged) >= MAX_SKILLS_PER_TURN:
-            break
-    return merged
+    # previous 中的技能只有仍与本轮 query 相关才保留
+    return _merge([p for p in ordered if p is not None and (p.name not in previous or p.name in relevant)])

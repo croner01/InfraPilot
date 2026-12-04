@@ -19,6 +19,7 @@ from . import (
     registry,
     skill_packages,
     structured,
+    task_mode,
     tool_cache,
     usage,
 )
@@ -64,6 +65,7 @@ _STATUS_MESSAGES: dict[str, str] = {
     "awaiting_approval": "等待人工审批...",
     "reflecting": "结论置信度不足，正在复核并补充关键证据...",
     "concluded": "已生成根因结论",
+    "completed": "任务已完成",
     "closed": "会话已结束",
 }
 
@@ -405,14 +407,31 @@ async def build_initial_history(session_id: str, user_message: str) -> list[dict
 
     similar_cases = fetch_similar_cases(recall_query)
     memory_context = memory.build_memory_context(recall_query)
-    selected_skills = skill_packages.select_skills_for_turn(recall_query, [])
+    # 任务模式先定：它同时决定用哪套提示词、要不要挂诊断方法论技能
+    mode = task_mode.resolve(session, user_message)
+    # 子 Agent / 调用方预置的 activeSkills 视为「显式指定」：否则会被自动召回覆盖掉
+    pinned = list(session.activeSkills or [])
+    selected_skills = skill_packages.select_skills_for_turn(
+        recall_query, [], pinned=pinned or None, task_mode=mode
+    )
     skill_context = build_skill_context([skill_packages.to_skill_doc(s) for s in selected_skills])
-    update_session(session_id, lambda s: setattr(s, "activeSkills", [p.name for p in selected_skills]))
-    emit_event(session_id, "skills_activated", {"skills": [p.name for p in selected_skills], "turn": "initial"})
+
+    def _mark_skills(s: AgentSession) -> None:
+        s.activeSkills = [p.name for p in selected_skills]
+        s.resolvedTaskMode = mode
+
+    update_session(session_id, _mark_skills)
+    emit_event(
+        session_id,
+        "skills_activated",
+        {"skills": [p.name for p in selected_skills], "turn": "initial", "taskMode": mode},
+    )
 
     recovered_context = build_recovered_context(session)
     system_prompt = (
-        build_system_prompt(build_tool_list_markdown(available_tools) + similar_cases + memory_context)
+        build_system_prompt(
+            build_tool_list_markdown(available_tools) + similar_cases + memory_context, task_mode=mode
+        )
         + (f"\n\n{skill_context}" if skill_context else "")
         + (
             f"\n\n# 会话历史上下文(自动恢复)\n{recovered_context}\n"
@@ -428,7 +447,17 @@ async def build_initial_history(session_id: str, user_message: str) -> list[dict
             s.incidentSummary = user_message
 
     update_session(session_id, _mark)
-    emit_event(session_id, "status", {"status": "planning", "message": "正在分析问题并制定诊断计划..."})
+    emit_event(
+        session_id,
+        "status",
+        {
+            "status": "planning",
+            "message": "正在准备答复..."
+            if mode == "general"
+            else "正在分析问题并制定诊断计划...",
+            "taskMode": mode,
+        },
+    )
     return [{"role": "system", "content": system_prompt}, {"role": "user", "content": user_message}]
 
 
@@ -657,6 +686,12 @@ _JSON_SCHEMA_HINT = (
     + json.dumps(structured.RCA_SCHEMA, ensure_ascii=False)
 )
 
+# 通用任务模式迭代用尽时的收尾要求：不要根因结论，要一份完整答复
+_GENERAL_ASK = (
+    "迭代次数已用尽。请不要再调用任何工具，直接基于目前已获得的信息给出最终答复（Markdown，内容完整）；"
+    "若仍有信息缺口，用一段话说明缺什么、对结论有什么影响，不要编造。"
+)
+
 
 def _completion_content(completion: Any) -> Optional[str]:
     choices = getattr(completion, "choices", None) or []
@@ -712,8 +747,15 @@ async def _conclude_from_existing_evidence(
 ) -> None:
     """迭代用尽时的兜底结论。失败必须留下原因，供 UI 显示「卡在哪」。"""
     _model = session_model(session)
-    structured_rca = os.environ.get("INFRAPILOT_STRUCTURED_RCA", "1") not in ("0", "false", "False", "")
-    messages = [*checkpoint.history, {"role": "user", "content": _CONCLUSION_ASK}]
+    general = task_mode.current(session) == "general"
+    # 通用任务不要结构化 RCA（那会让模型被 schema 逼着编一个"根因"出来）
+    structured_rca = not general and os.environ.get("INFRAPILOT_STRUCTURED_RCA", "1") not in (
+        "0",
+        "false",
+        "False",
+        "",
+    )
+    messages = [*checkpoint.history, {"role": "user", "content": _GENERAL_ASK if general else _CONCLUSION_ASK}]
     _t0 = time.time()
 
     try:
@@ -749,6 +791,12 @@ async def _conclude_from_existing_evidence(
         await apply_structured_rca(session_id, session, parsed_rca)
         return
     await process_assistant_content(session_id, session, content)
+    if general:
+        # 兜底答复也要收在 completed 上，否则 UI 会把它当成"没走完"
+        update_session(
+            session_id,
+            lambda s: setattr(s, "status", "completed") if s.status in RUNNING_STATUSES else None,
+        )
 
 
 async def recall_available_tools(checkpoint: AgentCheckpoint) -> list[ToolDef]:
@@ -811,9 +859,12 @@ async def run_agent_step(
         # 否则只能走「迭代用尽 → 兜底结论」这条路，而兜底结论本身就是最容易失败的一环。
         budget_note: Optional[dict[str, Any]] = None
         if max_iterations - checkpoint.iteration <= 0:
+            general_now = task_mode.current(get_session(session_id) or session) == "general"
             budget_note = {
                 "role": "system",
-                "content": "本轮是最后一轮：禁止再调用任何工具，必须立即基于已有证据输出最终结论"
+                "content": "本轮是最后一轮：禁止再调用任何工具，请直接输出最终答复（Markdown，内容要完整）。"
+                if general_now
+                else "本轮是最后一轮：禁止再调用任何工具，必须立即基于已有证据输出最终结论"
                 "（以【根因分析结论】开头，包含根因摘要、置信度 0-1、关键证据与修复建议）。",
             }
             checkpoint.history.append(budget_note)
@@ -844,7 +895,9 @@ async def run_agent_step(
 
         if not collected.toolCalls:
             current = get_session(session_id) or session
-            probe = evidence_gap_probe(current, checkpoint, max_iterations)
+            mode = task_mode.current(current)
+            # 通用任务没有"根因"，补证据的追问只会把写文档的会话拖成第二轮空转
+            probe = None if mode == "general" else evidence_gap_probe(current, checkpoint, max_iterations)
             if probe:
                 set_session_status(session_id, "reflecting")
                 emit_event(session_id, "evidence_gap_probe", {"iteration": checkpoint.iteration, "message": probe})
@@ -853,9 +906,11 @@ async def run_agent_step(
                 _emit_checkpoint(checkpoint)
                 continue
 
-            def _close(s: AgentSession) -> None:
-                if s.status != "concluded":
-                    s.status = "closed"
+            def _close(s: AgentSession, mode=mode, has_content=bool(collected.content)) -> None:
+                if s.status in ("concluded", "completed"):
+                    return
+                # 通用模式正常收尾 → completed（"活干完了"），与"没走完就断了"的 closed 区分开
+                s.status = "completed" if mode == "general" and has_content else "closed"
 
             update_session(session_id, _close)
             emit_event(session_id, "done", {})

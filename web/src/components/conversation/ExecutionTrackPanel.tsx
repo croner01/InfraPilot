@@ -57,6 +57,7 @@ const STATUS_LABEL: Record<string, string> = {
   remediating: '变更执行中',
   reflecting: '结论校验中',
   concluded: '已给出结论',
+  completed: '已完成',
   closed: '已归档',
 }
 
@@ -68,6 +69,7 @@ const STATUS_TONE: Record<string, 'idle' | 'run' | 'warn' | 'ok'> = {
   remediating: 'warn',
   reflecting: 'run',
   concluded: 'ok',
+  completed: 'ok',
   closed: 'ok',
 }
 
@@ -213,7 +215,10 @@ function buildMilestones(
   const activeIdx = progress
     ? TRACK_STEPS.findIndex((s) => s.key === progress.key)
     : TRACK_STEPS.findIndex((s) => !reached[s.key])
-  const finished = session?.status === 'concluded' || session?.status === 'closed'
+  const finished =
+    session?.status === 'concluded' ||
+    session?.status === 'completed' ||
+    session?.status === 'closed'
 
   return TRACK_STEPS.map((step, i) => {
     const evt =
@@ -559,7 +564,7 @@ export function ExecutionTrackPanel({
   // 停滞时状态条也不能说「执行中」——顶部横幅说已停滞、右栏说执行中，用户只会更懵
   const statusLabel = stalled && status ? '已停滞' : (status && STATUS_LABEL[status]) ?? '未知状态'
   const tone = stalled ? 'warn' : (status && STATUS_TONE[status]) ?? 'idle'
-  const finished = status === 'concluded' || status === 'closed'
+  const finished = status === 'concluded' || status === 'completed' || status === 'closed'
   const writeCount = trace.filter((item) => (item.risk ?? 'readonly') !== 'readonly').length
   const failCount = trace.filter((item) => item.status === 'fail').length
 

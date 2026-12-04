@@ -24,6 +24,12 @@ describe('session state label', () => {
     expect(sessionStateLabel({ status: 'concluded', stalled: true })).toBe('已得出结论')
     expect(sessionStateLabel({ status: 'closed' })).toBe('已关闭')
   })
+
+  it('labels a delivered general task as 已完成, not as a closed session', () => {
+    // 通用任务（写文档/方案）正常结束时是 completed：有产出、但没有根因可读
+    expect(sessionStateLabel({ status: 'completed' })).toBe('已完成')
+    expect(sessionStateClass({ status: 'completed' })).toBe('status--success')
+  })
 })
 
 describe('sessionIdLabel', () => {
@@ -59,6 +65,10 @@ describe('sessionGroup', () => {
     expect(sessionGroup('closed')).toBe('ended')
   })
 
+  it('merges a delivered general task into the same ended group', () => {
+    expect(sessionGroup('completed')).toBe('ended')
+  })
+
   it('keeps every in-flight status in the running group', () => {
     for (const status of RUNNING_SESSION_STATUSES) {
       expect(sessionGroup(status)).toBe('active')
@@ -74,6 +84,11 @@ describe('isEndedWithoutConclusion', () => {
   it('flags closed sessions only — a concluded one has a root cause to read', () => {
     expect(isEndedWithoutConclusion('closed')).toBe(true)
     expect(isEndedWithoutConclusion('concluded')).toBe(false)
+  })
+
+  it('does not count a completed general task as "未出结论"', () => {
+    // 写文档的会话本来就没有根因，不该被统计成"没走完"
+    expect(isEndedWithoutConclusion('completed')).toBe(false)
   })
 })
 

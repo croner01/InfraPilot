@@ -28,7 +28,7 @@ def list_candidate_sessions(limit: int = 30) -> list[dict[str, Any]]:
         session = sessions.get_session(row["id"])
         if session is None:
             continue
-        if session.status not in ("concluded", "closed"):
+        if session.status not in ("concluded", "completed", "closed"):
             continue
         out.append(
             {

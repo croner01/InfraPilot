@@ -20,6 +20,9 @@ SessionStatus = Literal[
     "reflecting",
     "concluded",
     "remediating",
+    # 通用任务（写文档/方案/代码等）正常产出后收尾：与 concluded（出了根因）区分开，
+    # 否则侧栏会把「活干完了」和「没走完就断了」都算成「未出结论」。
+    "completed",
     "closed",
 ]
 
@@ -165,6 +168,8 @@ class Hypothesis(Base):
 
 ApprovalMode = Literal["confirm", "auto", "strict"]
 ExecutionScope = Literal["allow", "readonly"]
+# auto: 按消息自动判定；diagnosis/general: 用户手动锁定本会话的任务模式
+TaskMode = Literal["auto", "diagnosis", "general"]
 
 
 class SessionPolicy(Base):
@@ -180,6 +185,9 @@ class SessionPolicy(Base):
     scope: ExecutionScope = "allow"
     # 空表示跟随系统设置的默认模型
     model: Optional[str] = None
+    # auto: 按用户消息自动判定任务模式；diagnosis/general: 手动锁定（
+    # 用户比规则更清楚自己要的是排查还是写东西，所以手动值优先于自动判定）
+    taskMode: TaskMode = "auto"
 
 
 class AgentSession(Base):
@@ -200,6 +208,9 @@ class AgentSession(Base):
     iteration: int = 0
     maxIterations: int = 20
     activeSkills: list[str] = Field(default_factory=list)
+    # 最近一次自动判定出的任务模式（粘性用：短追问「继续」不该把会话从通用切回诊断）。
+    # 老会话的 state_json 没有该字段，None 表示「按 diagnosis 兜底」，与升级前行为一致。
+    resolvedTaskMode: Optional[str] = None
     hypotheses: list[Hypothesis] = Field(default_factory=list)
     # 老会话的 state_json 没有该字段，默认值保证升级后行为不变
     policy: SessionPolicy = Field(default_factory=SessionPolicy)

@@ -110,6 +110,8 @@ export type SessionStatus =
   | "reflecting"
   | "concluded"
   | "remediating"
+  /** 通用任务（写文档/方案/代码）正常交付；与 concluded（出了根因）区分 */
+  | "completed"
   | "closed";
 
 export type ApprovalMode = 'confirm' | 'auto' | 'strict';
@@ -121,7 +123,12 @@ export interface SessionPolicy {
   scope: ExecutionScope;
   /** null / undefined 表示跟随系统设置的默认模型 */
   model?: string | null;
+  /** auto: 按消息自动判定任务模式；diagnosis/general: 手动锁定本会话 */
+  taskMode?: TaskMode;
 }
+
+/** 任务模式：诊断走 SRE 报告契约，通用走"直接交付结果" */
+export type TaskMode = "auto" | "diagnosis" | "general";
 
 export interface AgentSession {
   id: string;
@@ -145,6 +152,8 @@ export interface AgentSession {
   activeSkills?: string[];
   /** 会话级执行策略（老会话没有该字段，按默认值处理） */
   policy?: SessionPolicy;
+  /** 后端自动判定出的任务模式（policy.taskMode 为 auto 时以它为准） */
+  resolvedTaskMode?: "diagnosis" | "general" | null;
   /** 后端活体判定：内存里是否真有活动轮次（status 可能因收尾漏写而偏旧） */
   live?: boolean;
   /** 最后一条事件的时间与类型（不含内部 checkpoint 事件） */

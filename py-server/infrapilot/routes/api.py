@@ -213,6 +213,12 @@ def update_session_policy(session_id: str, payload: dict[str, Any] = Body(defaul
         if scope not in ("allow", "readonly"):
             raise HTTPException(status_code=400, detail="scope 只能是 allow / readonly")
         policy.scope = scope  # type: ignore[assignment]
+    if "taskMode" in body:
+        # 任务模式只影响提示词选择，不影响安全边界；仍按白名单收，避免前端写入无意义值
+        task_mode = str(body.get("taskMode") or "")
+        if task_mode not in ("auto", "diagnosis", "general"):
+            raise HTTPException(status_code=400, detail="taskMode 只能是 auto / diagnosis / general")
+        policy.taskMode = task_mode  # type: ignore[assignment]
     if "model" in body:
         from .. import config_store
 

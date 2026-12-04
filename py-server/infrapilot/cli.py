@@ -130,8 +130,8 @@ def follow(client: ApiClient, session_id: str, out: Out, *, verbose: bool, timeo
         status = session.get("status")
         if status != last_status:
             last_status = status
-        if status in ("concluded", "closed") or any(e.get("type") == "done" for e in events):
-            if status in ("concluded", "closed"):
+        if status in ("concluded", "completed", "closed") or any(e.get("type") == "done" for e in events):
+            if status in ("concluded", "completed", "closed"):
                 out(render_session(session, verbose=verbose))
             return
         if status == "awaiting_approval":

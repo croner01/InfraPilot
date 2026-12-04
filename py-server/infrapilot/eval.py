@@ -199,7 +199,7 @@ async def run_case(case: dict[str, Any], *, base_url: str, timeout_s: float = 60
             res = await client.get(f"/sessions/{session_id}")
             res.raise_for_status()
             snapshot = res.json()
-            if snapshot.get("status") in ("concluded", "closed") or asyncio.get_event_loop().time() > deadline:
+            if snapshot.get("status") in ("concluded", "completed", "closed") or asyncio.get_event_loop().time() > deadline:
                 break
             await asyncio.sleep(5)
 

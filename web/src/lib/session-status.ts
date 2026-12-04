@@ -9,6 +9,7 @@ export const sessionStatusText: Record<SessionStatus, string> = {
   reflecting: '反思中',
   concluded: '已得出结论',
   remediating: '修复中',
+  completed: '已完成',
   closed: '已关闭',
 }
 
@@ -21,6 +22,7 @@ export const sessionStatusClass: Record<SessionStatus, string> = {
   reflecting: 'status--planning',
   concluded: 'status--success',
   remediating: 'status--executing',
+  completed: 'status--success',
   closed: 'status--closed',
 }
 
@@ -74,11 +76,12 @@ export type SessionGroup = 'active' | 'ended'
  * 会话会自动回到「进行中」。
  */
 export function sessionGroup(status: SessionStatus): SessionGroup {
-  return status === 'concluded' || status === 'closed' ? 'ended' : 'active'
+  return status === 'concluded' || status === 'completed' || status === 'closed' ? 'ended' : 'active'
 }
 
 /** 终态里「没出结论就结束」的那部分：用于段标题提示，提醒这类会话没有可读的根因 */
 export function isEndedWithoutConclusion(status: SessionStatus): boolean {
+  // completed 是通用任务的正常终点（本来就不该有根因），不算「未出结论」
   return status === 'closed'
 }
 

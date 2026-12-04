@@ -25,7 +25,8 @@ RUNNING_STATUSES = frozenset(
 )
 
 # 终态：会话不会再自己往下跑，任何「待审批」都没有意义
-TERMINAL_STATUSES = frozenset({"concluded", "closed"})
+# completed = 通用任务正常交付（写文档/方案/代码），与 concluded（出了根因）一样是「走完了」
+TERMINAL_STATUSES = frozenset({"concluded", "completed", "closed"})
 
 
 class SessionCancelled(Exception):
