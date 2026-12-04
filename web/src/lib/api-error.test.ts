@@ -35,7 +35,7 @@ describe('apiErrorMessage', () => {
     const page =
       '<html>\r\n<head><title>413 Request Entity Too Large</title></head>\r\n<body>\r\n<center><h1>413 Request Entity Too Large</h1></center>\r\n<hr><center>nginx/1.31.10</center>\r\n</body>\r\n</html>'
     expect(apiErrorMessage(page, '上传失败（HTTP 413）', 413)).toBe(
-      '文件太大：单个文件上限 25MB，单次合计 100MB，请压缩或分批上传',
+      '文件太大：单个文件上限 500MB，单次合计 1GB，请压缩或分批上传',
     )
     // 不带状态码时退回 fallback，也不会把 HTML 贴出来
     expect(apiErrorMessage(page, '上传失败（HTTP 413）')).toBe('上传失败（HTTP 413）')
