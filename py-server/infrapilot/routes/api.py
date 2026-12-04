@@ -15,11 +15,34 @@ from fastapi import APIRouter, Body, HTTPException, Request
 from .. import artifacts, db, demo, knowledge, memory, sessions
 from ..util import new_id, now_iso
 from ..models import KnowledgeCaseInput
+from ..skill_packages import MAX_SKILLS_PER_TURN, skill_store
 from ..orchestrator import resume_agent_turn, start_agent_turn
 from ..skills import elk as elk_skill
 from ..skills import k8s as k8s_skill
 
 api_router = APIRouter()
+
+
+def _validated_pinned_skills(raw: Any) -> list[str]:
+    """校验会话显式指定的技能。
+
+    指定技能的语义是「本轮只用这些」：写进一个拼错或不存在的名字等于静默失效，
+    等到拼提示词时才发现技能没了，最坏情况是模型拿不到领域方法论还照常回答。
+    所以在入口就拒绝，并按单轮上限截断长度。
+    """
+    if raw is None:
+        return []
+    if not isinstance(raw, list):
+        raise HTTPException(status_code=400, detail="skills 必须是字符串数组")
+    requested = [str(item).strip() for item in raw if str(item).strip()]
+    unique = list(dict.fromkeys(requested))
+    if len(unique) > MAX_SKILLS_PER_TURN:
+        raise HTTPException(status_code=400, detail=f"最多指定 {MAX_SKILLS_PER_TURN} 个技能")
+    skill_store.init()
+    missing = [name for name in unique if skill_store.get(name) is None]
+    if missing:
+        raise HTTPException(status_code=400, detail=f"技能未安装：{', '.join(missing)}")
+    return unique
 
 
 @api_router.get("/sessions")
@@ -46,12 +69,18 @@ def list_sessions() -> list[dict[str, Any]]:
 def create_session(request: Request, payload: dict[str, Any] = Body(default={})) -> dict[str, Any]:
     from .. import auth as auth_mod
 
-    title = (payload or {}).get("title") or sessions.DEFAULT_SESSION_TITLE
-    subject = (payload or {}).get("subject") or None
+    body = payload or {}
+    title = body.get("title") or sessions.DEFAULT_SESSION_TITLE
+    subject = body.get("subject") or None
+    pinned = _validated_pinned_skills(body.get("skills"))
     user = auth_mod.user_from_request(request)
-    return sessions.create_session(
+    created = sessions.create_session(
         title, user_id=user["id"] if user else None, subject=subject
-    ).model_dump()
+    )
+    if pinned:
+        sessions.update_session(created.id, lambda s: setattr(s, "pinnedSkills", pinned))
+        created = sessions.get_session(created.id) or created
+    return created.model_dump()
 
 
 @api_router.get("/sessions/{session_id}")
@@ -227,10 +256,28 @@ def update_session_policy(session_id: str, payload: dict[str, Any] = Body(defaul
             raise HTTPException(status_code=400, detail=f"未在已启用 Provider 中找到模型 {model}")
         policy.model = model
 
-    sessions.update_session(session_id, lambda s: setattr(s, "policy", policy))
+    # skills 单独走 pinnedSkills（不在 SessionPolicy 里）：它是「本轮注入哪些技能」，
+    # 不是安全边界；用存在性校验兜住拼错的名字，用空数组表达「恢复自动匹配」。
+    pinned_skills: Optional[list[str]] = None
+    if "skills" in body:
+        pinned_skills = _validated_pinned_skills(body.get("skills"))
+
+    def _apply(target: Any) -> None:
+        target.policy = policy
+        if pinned_skills is not None:
+            target.pinnedSkills = list(pinned_skills)
+
+    sessions.update_session(session_id, _apply)
     sessions.emit_event(session_id, "policy_update", policy.model_dump())
+    if pinned_skills is not None:
+        sessions.emit_event(session_id, "skills_update", {"pinnedSkills": pinned_skills})
     current = sessions.get_session(session_id)
-    return {"ok": True, "policy": policy.model_dump(), "session": current.model_dump() if current else None}
+    return {
+        "ok": True,
+        "policy": policy.model_dump(),
+        "pinnedSkills": list(current.pinnedSkills) if current else [],
+        "session": current.model_dump() if current else None,
+    }
 
 
 @api_router.delete("/sessions/{session_id}/allowlist/{skill}/{tool}")
