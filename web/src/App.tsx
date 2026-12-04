@@ -1312,7 +1312,7 @@ function EventCard({
           <div className="timeline-item__icon">🏁</div>
           <div className="timeline-item__body">
             <div className="timeline-item__title">会话结束</div>
-            <div className="timeline-item__text">诊断流程已完成</div>
+            <div className="timeline-item__text">本轮任务已完成</div>
           </div>
           <div className="timeline-item__time">{formatTime(event.timestamp)}</div>
         </div>
