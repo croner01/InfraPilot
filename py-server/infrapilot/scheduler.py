@@ -315,7 +315,8 @@ async def sweep_stalled_sessions() -> list[str]:
     2. 进程重启把正在跑的 asyncio 任务直接杀掉，内存里的活动任务全部消失。
 
     判定不看「跑多久」，只看「有没有活动任务 + 静默多久」，避免误杀长任务；
-    `awaiting_approval` 天然没有活动任务，必须排除。
+    `awaiting_approval` 天然没有活动任务，必须排除；从没发过消息的空会话同理
+    ——那是用户开着还没用，不是卡死。
     """
     from . import liveness
     from .sessions import RUNNING_STATUSES, emit_event, update_session
@@ -334,6 +335,7 @@ async def sweep_stalled_sessions() -> list[str]:
             updated_at=row.get("updated_at"),
             last_event_at=row.get("last_event_at"),
             last_event_type=row.get("last_event_type"),
+            has_turn=bool(row.get("turn_started")),
         )
         if info["live"] or not info["stalled"]:
             continue

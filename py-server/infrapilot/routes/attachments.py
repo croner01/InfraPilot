@@ -24,8 +24,12 @@ def _ensure_session(session_id: str) -> None:
         raise HTTPException(status_code=404, detail="session not found")
 
 
-async def _read_limited(file: UploadFile, limit: int) -> bytes:
-    """分块读到上限，避免一次性把超大文件读进内存。"""
+async def _read_limited(file: UploadFile, limit: int, detail: str) -> bytes:
+    """分块读到上限，避免一次性把超大文件读进内存。
+
+    超限的说明由调用方给：单文件超限与本次合计超限要说清楚是哪一种，
+    否则用户看到「超过 25MB」会去反复压缩一个本来就不该一次传的文件。
+    """
     chunks: list[bytes] = []
     total = 0
     while True:
@@ -34,10 +38,7 @@ async def _read_limited(file: UploadFile, limit: int) -> bytes:
             break
         total += len(chunk)
         if total > limit:
-            raise HTTPException(
-                status_code=413,
-                detail=f"文件超过单文件上限 {limit // 1024 // 1024}MB",
-            )
+            raise HTTPException(status_code=413, detail=detail)
         chunks.append(chunk)
     return b"".join(chunks)
 
@@ -60,11 +61,19 @@ async def upload_attachments(
 
     saved: list[dict[str, Any]] = []
     errors: list[dict[str, str]] = []
+    budget = attachments.MAX_TOTAL_BYTES
+    over_total = f"本轮附件合计超过 {attachments.MAX_TOTAL_BYTES // 1024 // 1024}MB，请分批上传"
+    over_file = f"文件超过单文件上限 {attachments.MAX_FILE_BYTES // 1024 // 1024}MB"
     for upload in files:
         name = upload.filename or "file"
+        # 单文件上限与本次剩余额度取小：两个上限都要生效
+        limit = min(attachments.MAX_FILE_BYTES, budget)
         try:
-            data = await _read_limited(upload, attachments.MAX_FILE_BYTES)
+            data = await _read_limited(
+                upload, limit, over_total if limit < attachments.MAX_FILE_BYTES else over_file
+            )
             meta = attachments.save(session_id, name, data)
+            budget -= len(data)
             saved.append(attachments.public(meta))
         except HTTPException as err:
             errors.append({"name": name, "error": str(err.detail)})

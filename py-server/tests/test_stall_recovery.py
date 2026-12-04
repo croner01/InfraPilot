@@ -188,6 +188,8 @@ def test_finalize_keeps_awaiting_approval():
 def test_watchdog_closes_stale_session(monkeypatch):
     monkeypatch.setattr(liveness, "stall_seconds", lambda: 0)
     session = sessions.create_session("僵尸")
+    # 真僵尸的前提是「开过轮次又断了」：先有 user_message，状态才可能代表有活儿在跑
+    sessions.emit_event(session.id, "user_message", {"message": "openstack-api 起不来", "role": "user"})
     sessions.update_session(session.id, lambda s: setattr(s, "status", "executing"))
 
     closed = asyncio.run(scheduler.sweep_stalled_sessions())
@@ -195,6 +197,56 @@ def test_watchdog_closes_stale_session(monkeypatch):
     assert session.id in closed
     assert sessions.get_session(session.id).status == "closed"
     assert _status_event(session.id, "stalled")["message"].startswith("任务已停止响应")
+
+
+def test_watchdog_keeps_session_that_never_started(monkeypatch):
+    """新建后会话状态就是 intake，但用户还在想、还没发第一句。
+
+    这种「闲置」和「停止响应」是两回事：超时静默不能把会话收掉，
+    否则用户打开页面几分钟，先看到的就是「本轮异常结束 / 无活动轮次」。
+    """
+    monkeypatch.setattr(liveness, "stall_seconds", lambda: 0)
+    session = sessions.create_session("还没开始")
+    db.execute(
+        "UPDATE sessions SET updated_at = ? WHERE id = ?",
+        ("2020-01-01T00:00:00+00:00", session.id),
+    )
+
+    closed = asyncio.run(scheduler.sweep_stalled_sessions())
+
+    current = sessions.get_session(session.id)
+    assert session.id not in closed
+    assert current is not None
+    assert current.status == "intake"
+    assert current.lastError is None
+    assert db.has_user_message(session.id) is False
+
+
+def test_liveness_ignores_silence_before_first_turn(monkeypatch):
+    monkeypatch.setattr(liveness, "stall_seconds", lambda: 0)
+    idle = sessions.create_session("空会话")
+    started = sessions.create_session("跑过一轮")
+    sessions.emit_event(started.id, "user_message", {"message": "看下 ceph", "role": "user"})
+    for session in (idle, started):
+        sessions.update_session(session.id, lambda s: setattr(s, "status", "executing"))
+        db.execute(
+            "UPDATE sessions SET updated_at = ? WHERE id = ?",
+            ("2020-01-01T00:00:00+00:00", session.id),
+        )
+
+    idle_info = liveness.describe(
+        session_id=idle.id,
+        status="executing",
+        updated_at="2020-01-01T00:00:00+00:00",
+    )
+    started_info = liveness.describe(
+        session_id=started.id,
+        status="executing",
+        updated_at="2020-01-01T00:00:00+00:00",
+    )
+
+    assert idle_info["stalled"] is False
+    assert started_info["stalled"] is True
 
 
 def test_watchdog_skips_awaiting_approval_and_live_turn(monkeypatch):

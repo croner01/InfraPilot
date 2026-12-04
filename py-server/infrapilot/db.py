@@ -366,7 +366,11 @@ _LAST_EVENT_COLUMNS = (
     "(SELECT timestamp FROM timeline_events e WHERE e.session_id = sessions.id "
     "AND e.type != 'checkpoint_saved' ORDER BY timestamp DESC LIMIT 1) AS last_event_at, "
     "(SELECT type FROM timeline_events e WHERE e.session_id = sessions.id "
-    "AND e.type != 'checkpoint_saved' ORDER BY timestamp DESC LIMIT 1) AS last_event_type"
+    "AND e.type != 'checkpoint_saved' ORDER BY timestamp DESC LIMIT 1) AS last_event_type, "
+    # 有没有真正开过轮次：只有发过 user_message 才算「开始干活」。
+    # 刚建好还没发消息的会话也算「执行中」，不区分的话看门狗会把它们当僵尸收掉。
+    "(SELECT 1 FROM timeline_events e WHERE e.session_id = sessions.id "
+    "AND e.type = 'user_message' LIMIT 1) IS NOT NULL AS turn_started"
 )
 
 
@@ -404,6 +408,19 @@ def last_timeline_event(session_id: str) -> Optional[dict[str, Any]]:
         (session_id,),
     )
     return dict(row) if row else None
+
+
+def has_user_message(session_id: str) -> bool:
+    """这个会话有没有开过轮次。
+
+    看门狗用它区分两种「没有活动任务」：还没发第一句话（正常闲置）与
+    轮次已经死了（真僵尸）。只有后者才该被回收。
+    """
+    row = query_one(
+        "SELECT 1 AS hit FROM timeline_events WHERE session_id = ? AND type = 'user_message' LIMIT 1",
+        (session_id,),
+    )
+    return row is not None
 
 
 def list_awaiting_approval_sessions() -> list[dict[str, Any]]:

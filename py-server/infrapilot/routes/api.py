@@ -53,6 +53,8 @@ def list_sessions() -> list[dict[str, Any]]:
     for row in rows:
         # 前端按 camelCase 读；列表也要带 lastError，否则「已关闭」的会话无法解释原因
         row["lastError"] = row.pop("last_error", None)
+        # turn_started 只是活体判定的输入，不往外暴露；缺列时按「已开过轮次」保守处理
+        turn_started = bool(row.pop("turn_started", True))
         row.update(
             liveness.describe(
                 session_id=row["id"],
@@ -60,6 +62,7 @@ def list_sessions() -> list[dict[str, Any]]:
                 updated_at=row.get("updated_at"),
                 last_event_at=row.get("last_event_at"),
                 last_event_type=row.get("last_event_type"),
+                has_turn=turn_started,
             )
         )
     return rows

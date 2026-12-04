@@ -27,6 +27,9 @@ from . import pcap as pcap_mod
 from . import workdir
 
 MAX_FILE_BYTES = 25 * 1024 * 1024  # 单文件 25MB：12MB 抓包、几十页文档都够
+# 单次上传的合计上限。网关（web/nginx.conf）放行 128MB，这里留出 multipart 余量：
+# 不设合计上限的话，8 个 25MB 文件会一起读进内存，一次性把服务打满。
+MAX_TOTAL_BYTES = 100 * 1024 * 1024
 MAX_FILES_PER_SESSION = 50
 EXTRACT_CHARS = 12000  # 单个附件进上下文的字符上限
 UPLOAD_SUBDIR = "uploads"

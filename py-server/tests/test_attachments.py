@@ -140,6 +140,37 @@ def test_upload_rejects_empty_file(client: TestClient) -> None:
     assert res.status_code == 400
 
 
+def test_upload_shares_one_budget_across_files(client: TestClient, monkeypatch) -> None:
+    """多文件共享一个总量额度：不能靠「每个都没超 25MB」把内存吃穿。"""
+    monkeypatch.setattr(attachments, "MAX_TOTAL_BYTES", 1024 * 1024)
+    sid = _new_session(client)
+
+    res = client.post(
+        f"/api/sessions/{sid}/attachments",
+        files=[
+            ("files", ("a.txt", b"a" * (600 * 1024), "text/plain")),
+            ("files", ("b.txt", b"b" * (600 * 1024), "text/plain")),
+        ],
+    )
+    assert res.status_code == 200
+    body = res.json()
+    assert [a["name"] for a in body["attachments"]] == ["a.txt"]
+    assert body["errors"] == [{"name": "b.txt", "error": "本轮附件合计超过 1MB，请分批上传"}]
+
+
+def test_single_file_over_per_file_limit_reports_that_limit(client: TestClient, monkeypatch) -> None:
+    monkeypatch.setattr(attachments, "MAX_FILE_BYTES", 1024 * 1024)
+    sid = _new_session(client)
+
+    res = client.post(
+        f"/api/sessions/{sid}/attachments",
+        files=[("files", ("big.bin", b"x" * (1536 * 1024), "application/octet-stream"))],
+    )
+    # 全部失败时路由抛 400，原因沿用单文件上限的原话
+    assert res.status_code == 400
+    assert "单文件上限 1MB" in res.json()["error"]
+
+
 # --------------------------------------------------------------------------
 # 抽取
 # --------------------------------------------------------------------------
