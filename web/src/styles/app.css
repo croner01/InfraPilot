@@ -3633,6 +3633,278 @@ body {
   color: var(--text-tertiary, #8a93a6);
 }
 
+/* ---------- 本地技能：上传 / 新建 / 详情 ---------- */
+
+.skill-detail {
+  margin-bottom: 16px;
+}
+
+.skill-drop {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 28px 20px;
+  border: 1.5px dashed var(--border-color);
+  border-radius: var(--radius-lg);
+  background: rgba(120, 130, 255, 0.03);
+  cursor: pointer;
+  text-align: center;
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+
+.skill-drop:hover,
+.skill-drop--active {
+  border-color: #7882ff;
+  background: rgba(120, 130, 255, 0.08);
+}
+
+.skill-drop--filled {
+  border-style: solid;
+  border-color: #7882ff;
+}
+
+.skill-drop__name {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--text-primary);
+  word-break: break-all;
+}
+
+.skill-drop__hint {
+  font-size: 12px;
+  color: var(--text-tertiary);
+}
+
+.skill-import-result {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 14px;
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-md);
+  background: var(--hover-bg);
+}
+
+.skill-import-result__title {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+.skill-import-result__list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.chip--link {
+  cursor: pointer;
+  border: 1px solid var(--border-color);
+  background: var(--bg-card);
+  font-family: inherit;
+}
+
+.chip--link:hover {
+  border-color: #7882ff;
+  color: #7882ff;
+}
+
+.skill-new__desc,
+.skill-new__body {
+  width: 100%;
+  resize: vertical;
+  font-family: inherit;
+  line-height: 1.6;
+}
+
+.skill-new__body {
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+}
+
+.skill-detail__head {
+  flex: 1;
+  min-width: 0;
+}
+
+.skill-detail__side {
+  display: flex;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.skill-detail__meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+  font-size: 12.5px;
+  color: var(--text-tertiary);
+}
+
+.skill-detail__meta-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.skill-detail__grid {
+  display: grid;
+  grid-template-columns: 220px minmax(0, 1fr);
+  gap: 16px;
+  align-items: start;
+}
+
+.skill-detail__files {
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-md);
+  padding: 10px;
+  background: var(--hover-bg);
+  max-height: 460px;
+  overflow-y: auto;
+}
+
+.skill-detail__group {
+  margin-bottom: 10px;
+}
+
+.skill-detail__group:last-child {
+  margin-bottom: 0;
+}
+
+.skill-detail__group-title {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 2px 6px 6px;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--text-tertiary);
+}
+
+.skill-detail__count {
+  font-size: 10.5px;
+  font-weight: 600;
+  padding: 0 6px;
+  border: 1px solid var(--border-color);
+  border-radius: 999px;
+  background: var(--bg-card);
+}
+
+.skill-detail__file {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 6px;
+  border-radius: var(--radius-sm);
+  font-size: 12.5px;
+  color: var(--text-secondary);
+}
+
+.skill-detail__file:hover {
+  background: var(--bg-card);
+}
+
+.skill-detail__badge {
+  flex-shrink: 0;
+  width: 34px;
+  padding: 1px 0;
+  border-radius: 4px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  text-align: center;
+}
+
+.skill-detail__file-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.skill-detail__file-size {
+  flex-shrink: 0;
+  font-size: 11px;
+  color: var(--text-tertiary);
+}
+
+.skill-detail__main {
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-md);
+  padding: 14px 16px;
+  max-height: 460px;
+  overflow-y: auto;
+  background: var(--bg-card);
+}
+
+.skill-detail__fm {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 6px 14px;
+  margin: 0 0 14px;
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  background: var(--hover-bg);
+}
+
+/* 每行自身不参与布局，让 dt/dd 直接落进外层 grid：多行之间列宽才对得齐 */
+.skill-detail__fm-row {
+  display: contents;
+}
+
+.skill-detail__fm-row dt {
+  margin: 0;
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  color: var(--text-tertiary);
+  white-space: nowrap;
+}
+
+.skill-detail__fm-row dd {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--text-secondary);
+  word-break: break-word;
+}
+
+.skill-detail__editor {
+  width: 100%;
+  min-height: 380px;
+  resize: vertical;
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+  line-height: 1.6;
+}
+
+.skill-detail__editor-actions {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-top: 10px;
+}
+
+@media (max-width: 720px) {
+  .skill-detail__grid {
+    grid-template-columns: 1fr;
+  }
+
+  .skill-detail__files {
+    max-height: 200px;
+  }
+}
+
 .eco-source { margin-bottom: 20px; }
 
 .eco-source__head {

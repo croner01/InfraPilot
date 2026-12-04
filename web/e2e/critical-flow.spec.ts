@@ -95,3 +95,105 @@ test('输入区上传附件，随消息发出并显示在气泡里', async ({ pa
   // 发出去之后待发送区必须清空，否则用户以为下一轮还会带上
   await expect(page.locator('.composer__file')).toHaveCount(0)
 })
+
+/**
+ * 本地技能：上传 zip → 出现在已导入结果 → 详情能看到文件树 → 卸载清理。
+ *
+ * 自己造 zip（stored 无压缩）而不是往仓库塞二进制样本：用例要能单独跑，
+ * 也不想为了一个 40 行格式引入打包依赖。
+ */
+const CRC_TABLE = (() => {
+  const table = new Uint32Array(256)
+  for (let i = 0; i < 256; i++) {
+    let c = i
+    for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1
+    table[i] = c >>> 0
+  }
+  return table
+})()
+
+function crc32(buf: Buffer): number {
+  let c = 0xffffffff
+  for (const byte of buf) c = CRC_TABLE[(c ^ byte) & 0xff] ^ (c >>> 8)
+  return (c ^ 0xffffffff) >>> 0
+}
+
+function makeZip(files: Record<string, string>): Buffer {
+  const parts: Buffer[] = []
+  const central: Buffer[] = []
+  let offset = 0
+  for (const [name, content] of Object.entries(files)) {
+    const nameBuf = Buffer.from(name, 'utf8')
+    const data = Buffer.from(content, 'utf8')
+    const crc = crc32(data)
+
+    const local = Buffer.alloc(30)
+    local.writeUInt32LE(0x04034b50, 0)
+    local.writeUInt16LE(20, 4)
+    local.writeUInt16LE(0x0800, 6) // 文件名按 UTF-8
+    local.writeUInt16LE(0, 8) // stored
+    local.writeUInt32LE(crc, 14)
+    local.writeUInt32LE(data.length, 18)
+    local.writeUInt32LE(data.length, 22)
+    local.writeUInt16LE(nameBuf.length, 26)
+    parts.push(local, nameBuf, data)
+
+    const head = Buffer.alloc(46)
+    head.writeUInt32LE(0x02014b50, 0)
+    head.writeUInt16LE(20, 4)
+    head.writeUInt16LE(20, 6)
+    head.writeUInt16LE(0x0800, 8)
+    head.writeUInt32LE(crc, 16)
+    head.writeUInt32LE(data.length, 20)
+    head.writeUInt32LE(data.length, 24)
+    head.writeUInt16LE(nameBuf.length, 28)
+    head.writeUInt32LE(offset, 42)
+    central.push(head, nameBuf)
+
+    offset += local.length + nameBuf.length + data.length
+  }
+  const centralSize = central.reduce((n, b) => n + b.length, 0)
+  const eocd = Buffer.alloc(22)
+  eocd.writeUInt32LE(0x06054b50, 0)
+  eocd.writeUInt16LE(Object.keys(files).length, 8)
+  eocd.writeUInt16LE(Object.keys(files).length, 10)
+  eocd.writeUInt32LE(centralSize, 12)
+  eocd.writeUInt32LE(offset, 16)
+  return Buffer.concat([...parts, ...central, eocd])
+}
+
+test('本地技能页上传 zip，详情能看文件树，卸载后清理干净', async ({ page }) => {
+  await login(page)
+
+  const skillName = `e2e-upload-${Date.now()}`
+  const zip = makeZip({
+    'SKILL.md': `---\nname: ${skillName}\ndescription: e2e 上传验证用，可随时卸载\n---\n\n# e2e\n\n正文\n`,
+    'scripts/run.py': 'print(1)\n',
+  })
+
+  await page.getByText('技能管理').first().click()
+  await page.getByRole('button', { name: /本地技能/ }).click()
+
+  await page.locator('input[type=file]').setInputFiles({
+    name: `${skillName}.zip`,
+    mimeType: 'application/zip',
+    buffer: zip,
+  })
+  await page.getByRole('button', { name: '上传并导入' }).click()
+
+  // 导入结果必须点名装了哪些技能，否则用户不知道下一步去哪看
+  await expect(page.locator('.skill-import-result')).toContainText(skillName, { timeout: 30_000 })
+
+  await page.locator('.skill-import-result .chip--link').first().click()
+  const detail = page.locator('.skill-detail')
+  await expect(detail).toContainText(skillName)
+  await expect(detail.locator('.skill-detail__files')).toContainText('run.py')
+
+  // 清理：用例自己装的就自己卸，别把测试技能留在线上
+  page.once('dialog', (dialog) => void dialog.accept())
+  await page.getByRole('button', { name: /已安装技能/ }).click()
+  const card = page.locator('.skill-package-card', { hasText: skillName })
+  await expect(card).toBeVisible({ timeout: 15_000 })
+  await card.getByRole('button', { name: '卸载' }).click()
+  await expect(page.locator('.skill-package-card', { hasText: skillName })).toHaveCount(0, { timeout: 15_000 })
+})

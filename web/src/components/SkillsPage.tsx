@@ -1,9 +1,11 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   approveFactoryDraft,
+  createSkill,
   exportDrawioDiagram,
   generateFactoryDraft,
   generateDrawioFlowchart,
+  getSkillDetail,
   installSkill,
   listFactoryPending,
   listFactorySessions,
@@ -12,15 +14,27 @@ import {
   rejectFactoryDraft,
   setSkillEnabled,
   uninstallSkill,
+  updateSkillContent,
+  uploadSkillPackage,
   type FactoryDraft,
   type FactorySession,
   type LogRelation,
   type MarketCollection,
+  type SkillDetail,
+  type SkillImportResult,
   type SkillInstallResult,
   type SkillPackageInfo,
   downloadDrawioUrl,
 } from "../lib/api.js";
-import { BADGE_LABEL, groupInstalledSkills, marketBadge, parseSkillSource } from "../lib/skill-market.js";
+import {
+  BADGE_LABEL,
+  groupInstalledSkills,
+  marketBadge,
+  parseSkillSource,
+  splitSkillFrontmatter,
+} from "../lib/skill-market.js";
+import { formatBytes } from "../lib/files.js";
+import { Markdown } from "./ui/Markdown.js";
 import { DrawioImageViewer } from "./DrawioImageViewer.js";
 import { SandboxStatusCard } from "./settings/SandboxStatusCard.js";
 
@@ -30,10 +44,11 @@ interface SkillsPageProps {
   notify: NotifyFn;
 }
 
-type SkillTab = "market" | "installed" | "factory" | "drawio";
+type SkillTab = "market" | "local" | "installed" | "factory" | "drawio";
 
 const TABS: Array<{ key: SkillTab; label: string; desc: string }> = [
   { key: "market", label: "技能市场", desc: "安装开源 SKILL.md 技能包" },
+  { key: "local", label: "本地技能", desc: "上传 zip 或手写新建" },
   { key: "installed", label: "已安装技能", desc: "启停与卸载" },
   { key: "factory", label: "Skill Factory", desc: "从诊断会话自主生成技能" },
   { key: "drawio", label: "流程图生成", desc: "依赖关系导出 draw.io" },
@@ -41,13 +56,26 @@ const TABS: Array<{ key: SkillTab; label: string; desc: string }> = [
 
 export function SkillsPage({ notify }: SkillsPageProps) {
   const [tab, setTab] = useState<SkillTab>("market");
+  // 详情面板由页面持有：从「已安装技能」和「本地技能」两处都能打开
+  const [inspect, setInspect] = useState<string | null>(null);
+
+  const openInspect = (name: string) => {
+    setInspect(name);
+    // 详情面板在标签页上方，而页面滚动发生在外层容器里（不是 window）：
+    // window.scrollTo 在这儿不起作用，必须等面板挂载后 scrollIntoView
+    requestAnimationFrame(() => {
+      document.querySelector(".skill-detail")?.scrollIntoView({ behavior: "smooth", block: "start" });
+    });
+  };
+
   return (
     <div className="skills-page">
       <div className="page-header">
         <h1 className="page-header__title">技能中心</h1>
-        <p className="page-header__subtitle">安装开源技能、管理已装技能，并支持从诊断会话自主沉淀新技能</p>
+        <p className="page-header__subtitle">安装开源技能、上传或新建本地技能，并支持从诊断会话自主沉淀新技能</p>
       </div>
       <SandboxStatusCard notify={notify} />
+      {inspect && <SkillDetailPanel name={inspect} notify={notify} onClose={() => setInspect(null)} />}
       <div className="skills-tabs">
         {TABS.map((t) => (
           <button
@@ -62,11 +90,396 @@ export function SkillsPage({ notify }: SkillsPageProps) {
       </div>
       <div className="main__content">
         {tab === "market" && <SkillMarketSection notify={notify} />}
-        {tab === "installed" && <SkillPackagesSection notify={notify} />}
+        {tab === "local" && <SkillLocalSection notify={notify} onInspect={openInspect} />}
+        {tab === "installed" && <SkillPackagesSection notify={notify} onInspect={openInspect} />}
         {tab === "factory" && <SkillFactorySection notify={notify} />}
         {tab === "drawio" && <DrawioFlowchartSkill notify={notify} />}
       </div>
     </div>
+  );
+}
+
+/* ================= 本地技能：上传 zip / 手写新建 ================= */
+
+const SKILL_TEMPLATE = `# 技能标题
+
+## 何时使用
+
+- 用户提到 …… 时使用；只问原理时不要用。
+
+## 开始前确认
+
+- 需要哪些输入（文件 / 集群 / 时间范围），缺了先问，不要猜。
+
+## 执行步骤
+
+1. 先取事实数据（命令或脚本），不要凭印象下结论。
+2. 按事实定位原因，拿不到的数据标「未获取」。
+
+## 输出要求
+
+- 先结论后依据，数字必须来自实际执行。
+`;
+
+function describeSource(source?: string | null): string {
+  const parsed = parseSkillSource(source);
+  if (parsed.kind === "github") return `GitHub · ${parsed.repo}/${parsed.path}`;
+  if (parsed.kind === "upload") return `本地上传 · ${parsed.filename}`;
+  return "本地创建";
+}
+
+/** 文件角标：用扩展名文字而不是 emoji —— 无彩色字体的环境里 emoji 会变成豆腐块 */
+function fileBadge(path: string): string {
+  const dot = path.lastIndexOf(".");
+  const ext = dot > 0 ? path.slice(dot + 1).toUpperCase() : "";
+  const known = ["MD", "PY", "JS", "TS", "SH", "JSON", "YAML", "YML", "TXT", "CSV", "HTML", "PNG", "SVG"];
+  if (ext && known.includes(ext)) return ext;
+  return "FILE";
+}
+
+/** 按顶层目录分组：references/ scripts/ templates/ 各自一节，比一条长列表好找 */
+function groupSkillFiles(files: SkillDetail["files"]): Array<{ dir: string; items: SkillDetail["files"] }> {
+  const map = new Map<string, SkillDetail["files"]>();
+  for (const f of files) {
+    const slash = f.path.indexOf("/");
+    const dir = slash > 0 ? f.path.slice(0, slash) : "根目录";
+    const list = map.get(dir) ?? [];
+    list.push(f);
+    map.set(dir, list);
+  }
+  return [...map.entries()].map(([dir, items]) => ({ dir, items }));
+}
+
+function SkillLocalSection({ notify, onInspect }: { notify: NotifyFn; onInspect: (name: string) => void }) {
+  const [file, setFile] = useState<File | null>(null);
+  const [overwrite, setOverwrite] = useState(false);
+  const [uploading, setUploading] = useState(false);
+  const [dragging, setDragging] = useState(false);
+  const [lastResult, setLastResult] = useState<SkillImportResult | null>(null);
+  const inputRef = useRef<HTMLInputElement | null>(null);
+
+  const [name, setName] = useState("");
+  const [description, setDescription] = useState("");
+  const [content, setContent] = useState("");
+  const [creating, setCreating] = useState(false);
+
+  const pick = (picked: File | null | undefined) => {
+    if (!picked) return;
+    if (!/\.zip$/i.test(picked.name)) {
+      notify("只支持 .zip 技能包：把技能目录打包成 zip 再上传");
+      return;
+    }
+    setFile(picked);
+    setLastResult(null);
+  };
+
+  const reportConflict = (message: string, status?: number) => {
+    // 409 = 同名已存在。直接告诉人「勾这个再点一次」，比让他去已安装列表里翻要快
+    notify(status === 409 ? `${message}（勾选「覆盖同名技能」后重试）` : message);
+  };
+
+  const doUpload = async () => {
+    if (!file) {
+      notify("请先选择 zip 技能包");
+      return;
+    }
+    setUploading(true);
+    const res = await uploadSkillPackage(file, overwrite, (err) => reportConflict(err.message, err.status));
+    setUploading(false);
+    if (!res) return;
+    setLastResult(res);
+    setFile(null);
+    if (inputRef.current) inputRef.current.value = "";
+    notify(
+      res.collection
+        ? `已导入 ${res.names.length} 个技能：${res.names.join("、")}，下一轮对话即可召回`
+        : `技能 ${res.name} 已导入，下一轮对话即可召回`,
+      "success",
+    );
+  };
+
+  const doCreate = async () => {
+    if (!name.trim()) {
+      notify("请填写技能名");
+      return;
+    }
+    if (!description.trim()) {
+      notify("请填写描述：模型靠这句话判断什么时候调用它");
+      return;
+    }
+    setCreating(true);
+    const res = await createSkill(
+      { name: name.trim(), description: description.trim(), content, overwrite },
+      (err) => reportConflict(err.message, err.status),
+    );
+    setCreating(false);
+    if (!res) return;
+    notify(`技能 ${res.name} 已创建，下一轮对话即可召回`, "success");
+    setName("");
+    setDescription("");
+    setContent("");
+    onInspect(res.name);
+  };
+
+  return (
+    <>
+      <section className="skill-card">
+        <div className="skill-card__header">
+          <div className="skill-card__icon">⬆️</div>
+          <div>
+            <h2 className="skill-card__title">上传技能压缩包</h2>
+            <p className="skill-card__desc">
+              支持单个技能（<code>SKILL.md</code> 在包根或多套一层目录）与整集合（多个子目录各带 SKILL.md）。
+              包内路径逐条校验：越级路径、绝对路径、符号链接、解压后超限一律拒绝。
+            </p>
+          </div>
+        </div>
+        <div className="skill-card__body">
+          <div
+            className={`skill-drop${dragging ? " skill-drop--active" : ""}${file ? " skill-drop--filled" : ""}`}
+            onDragOver={(e) => {
+              e.preventDefault();
+              setDragging(true);
+            }}
+            onDragLeave={() => setDragging(false)}
+            onDrop={(e) => {
+              e.preventDefault();
+              setDragging(false);
+              pick(e.dataTransfer.files?.[0]);
+            }}
+            onClick={() => inputRef.current?.click()}
+            role="button"
+            tabIndex={0}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" || e.key === " ") inputRef.current?.click();
+            }}
+          >
+            <input
+              ref={inputRef}
+              type="file"
+              accept=".zip,application/zip"
+              hidden
+              onChange={(e) => pick(e.target.files?.[0])}
+            />
+            <span className="skill-drop__name">{file ? `📄 ${file.name}` : "把 zip 拖到这里，或点击选择"}</span>
+            <span className="skill-drop__hint">
+              {file
+                ? `${formatBytes(file.size)} · 点击可重新选择`
+                : "结构示例：SKILL.md + references/ + scripts/ + templates/"}
+            </span>
+          </div>
+          <div className="skill-card__actions">
+            <button className="btn btn--primary" onClick={doUpload} disabled={uploading || !file}>
+              {uploading ? "导入中…" : "上传并导入"}
+            </button>
+            <label className="toggle">
+              <input type="checkbox" checked={overwrite} onChange={(e) => setOverwrite(e.target.checked)} />
+              <span className="toggle__track" />
+              <span className="toggle__label">覆盖同名技能</span>
+            </label>
+          </div>
+          {lastResult && (
+            <div className="skill-import-result">
+              <span className="skill-import-result__title">
+                已导入 {lastResult.names.length} 个技能
+              </span>
+              <div className="skill-import-result__list">
+                {lastResult.names.map((n) => (
+                  <button key={n} className="chip chip--link" onClick={() => onInspect(n)}>
+                    {n} ›
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+        </div>
+      </section>
+
+      <section className="skill-card">
+        <div className="skill-card__header">
+          <div className="skill-card__icon">✍️</div>
+          <div>
+            <h2 className="skill-card__title">手写新建技能</h2>
+            <p className="skill-card__desc">
+              只写正文，<code>name</code> 与 <code>description</code> 由服务端生成 frontmatter。建好后可继续在详情面板里改正文。
+            </p>
+          </div>
+        </div>
+        <div className="skill-card__body">
+          <div className="install-form">
+            <div className="install-form__row">
+              <input
+                className="input"
+                placeholder="技能名，如 disk-latency-triage（字母/数字/连字符）"
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+              />
+            </div>
+            <div className="install-form__row">
+              <textarea
+                className="input skill-new__desc"
+                rows={2}
+                placeholder="描述：什么场景下该用它。模型就是靠这句话判断要不要调用"
+                value={description}
+                onChange={(e) => setDescription(e.target.value)}
+              />
+            </div>
+            <div className="install-form__row">
+              <textarea
+                className="input skill-new__body"
+                rows={10}
+                spellCheck={false}
+                placeholder="技能正文（Markdown）"
+                value={content}
+                onChange={(e) => setContent(e.target.value)}
+              />
+            </div>
+            <div className="install-form__actions">
+              <button className="btn btn--primary" onClick={doCreate} disabled={creating}>
+                {creating ? "创建中…" : "创建技能"}
+              </button>
+              <button className="btn" onClick={() => setContent(SKILL_TEMPLATE)} disabled={creating}>
+                填入模板
+              </button>
+              <span className="settings-hint">建好后可在「已安装技能」里看文件树、改正文。</span>
+            </div>
+          </div>
+        </div>
+      </section>
+    </>
+  );
+}
+
+/* ================= 技能详情 ================= */
+
+function SkillDetailPanel({ name, notify, onClose }: { name: string; notify: NotifyFn; onClose: () => void }) {
+  const [detail, setDetail] = useState<SkillDetail | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [editing, setEditing] = useState(false);
+  const [draft, setDraft] = useState("");
+  const [saving, setSaving] = useState(false);
+
+  const load = useCallback(async () => {
+    setLoading(true);
+    const res = await getSkillDetail(name, (err) => notify(err.message));
+    if (res) {
+      setDetail(res);
+      setDraft(res.skillMd);
+    }
+    setLoading(false);
+  }, [name, notify]);
+
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  const save = async () => {
+    setSaving(true);
+    const res = await updateSkillContent(name, draft, (err) => notify(err.message));
+    setSaving(false);
+    if (!res) return;
+    notify("SKILL.md 已保存，下一轮对话生效", "success");
+    setEditing(false);
+    await load();
+  };
+
+  const parsed = detail ? splitSkillFrontmatter(detail.skillMd) : { meta: [], body: "" };
+  const groups = detail ? groupSkillFiles(detail.files) : [];
+
+  return (
+    <section className="skill-card skill-detail">
+      <div className="skill-card__header">
+        <div className="skill-card__icon">🔍</div>
+        <div className="skill-detail__head">
+          <h2 className="skill-card__title">{detail?.name ?? name}</h2>
+          <p className="skill-card__desc">{detail?.description ?? "加载中…"}</p>
+        </div>
+        <div className="skill-detail__side">
+          <button
+            className="btn btn--sm"
+            onClick={() => {
+              if (editing) setDraft(detail?.skillMd ?? "");
+              setEditing(!editing);
+            }}
+            disabled={loading || !detail}
+          >
+            {editing ? "取消编辑" : "编辑正文"}
+          </button>
+          <button className="btn btn--sm" onClick={onClose}>
+            关闭
+          </button>
+        </div>
+      </div>
+      {loading ? (
+        <div className="empty-hint">加载中…</div>
+      ) : !detail ? (
+        <div className="empty-hint">读不到这个技能，可能刚被卸载。</div>
+      ) : (
+        <div className="skill-card__body">
+          <div className="skill-detail__meta">
+            <span className="chip">{detail.enabled ? "启用" : "禁用"}</span>
+            <span className="skill-detail__meta-item">{describeSource(detail.source)}</span>
+            <span className="skill-detail__meta-item">版本 {detail.version ?? "—"}</span>
+            <span className="skill-detail__meta-item">{detail.files.length} 个文件</span>
+          </div>
+          <div className="skill-detail__grid">
+            <aside className="skill-detail__files">
+              {groups.map((group) => (
+                <div key={group.dir} className="skill-detail__group">
+                  <div className="skill-detail__group-title">
+                    {group.dir}
+                    <span className="skill-detail__count">{group.items.length}</span>
+                  </div>
+                  {group.items.map((f) => (
+                    <div key={f.path} className="skill-detail__file" title={f.path}>
+                      <span className="skill-detail__badge">{fileBadge(f.path)}</span>
+                      <span className="skill-detail__file-name">{f.path.split("/").pop()}</span>
+                      <span className="skill-detail__file-size">{formatBytes(f.size)}</span>
+                    </div>
+                  ))}
+                </div>
+              ))}
+            </aside>
+            <div className="skill-detail__main">
+              {editing ? (
+                <>
+                  <textarea
+                    className="input skill-detail__editor"
+                    spellCheck={false}
+                    value={draft}
+                    onChange={(e) => setDraft(e.target.value)}
+                  />
+                  <div className="skill-detail__editor-actions">
+                    <button className="btn btn--primary btn--sm" onClick={save} disabled={saving || !draft.trim()}>
+                      {saving ? "保存中…" : "保存"}
+                    </button>
+                    <span className="settings-hint">
+                      只改 SKILL.md；references / scripts 等附件不受影响。frontmatter 的 name 必须与技能名一致。
+                    </span>
+                  </div>
+                </>
+              ) : (
+                <>
+                  {parsed.meta.length > 0 && (
+                    <dl className="skill-detail__fm">
+                      {parsed.meta.map(([key, value]) => (
+                        <div key={key} className="skill-detail__fm-row">
+                          <dt>{key}</dt>
+                          <dd>{value}</dd>
+                        </div>
+                      ))}
+                    </dl>
+                  )}
+                  <div className="skill-detail__render">
+                    <Markdown>{parsed.body}</Markdown>
+                  </div>
+                </>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+    </section>
   );
 }
 
@@ -444,7 +857,7 @@ function SkillFactorySection({ notify }: { notify: NotifyFn }) {
   );
 }
 
-function SkillPackagesSection({ notify }: { notify: NotifyFn }) {
+function SkillPackagesSection({ notify, onInspect }: { notify: NotifyFn; onInspect: (name: string) => void }) {
   const [skills, setSkills] = useState<SkillPackageInfo[]>([]);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState<string | null>(null);
@@ -529,6 +942,9 @@ function SkillPackagesSection({ notify }: { notify: NotifyFn }) {
                         {s.version && <span>{s.version}</span>}
                       </div>
                       <div className="skill-package-card__actions">
+                        <button className="btn btn--sm" onClick={() => onInspect(s.name)}>
+                          查看
+                        </button>
                         <label className="toggle">
                           <input type="checkbox" checked={s.enabled} disabled={busy === s.name} onChange={() => handleToggle(s)} />
                           <span className="toggle__track" />

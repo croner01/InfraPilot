@@ -932,6 +932,36 @@ export interface SkillInstallResult {
   skipped?: string[];
 }
 
+/** 本地导入（zip 上传 / 手写新建）的结果 */
+export interface SkillImportResult {
+  ok: boolean;
+  name: string;
+  names: string[];
+  collection: boolean;
+  source?: string;
+}
+
+export interface SkillDetailFile {
+  /** 相对技能目录的路径，如 references/guide.md */
+  path: string;
+  size: number;
+}
+
+export interface SkillDetail {
+  name: string;
+  description: string;
+  enabled: boolean;
+  source?: string | null;
+  version?: string | null;
+  /** 服务端落盘的绝对路径，便于排查 */
+  dir: string;
+  skillMd: string;
+  files: SkillDetailFile[];
+  references: string[];
+  scripts: string[];
+  assets: string[];
+}
+
 /* ================= 外部 MCP 服务器 ================= */
 
 export interface McpServerConfig {
@@ -993,6 +1023,62 @@ export function setSkillEnabled(name: string, enabled: boolean, onError?: OnErro
 
 export function uninstallSkill(name: string, onError?: OnError) {
   return request<{ ok: boolean }>(`/skills/${encodeURIComponent(name)}`, { method: "DELETE" }, onError);
+}
+
+/**
+ * 上传 zip 技能包。走 multipart，不能复用 request()：那里固定写死了 JSON 头。
+ * 409 表示同名技能已存在，调用方据此提示「覆盖」。
+ */
+export async function uploadSkillPackage(
+  file: File,
+  overwrite: boolean,
+  onError?: OnError,
+): Promise<SkillImportResult | undefined> {
+  try {
+    const token = getAuthToken();
+    const form = new FormData();
+    form.append("file", file, file.name);
+    form.append("overwrite", overwrite ? "true" : "false");
+    const res = await fetch(`${API_BASE}/skills/upload`, {
+      method: "POST",
+      headers: token ? { Authorization: `Bearer ${token}` } : undefined,
+      body: form,
+    });
+    if (!res.ok) {
+      const text = await res.text().catch(() => "");
+      const err: ApiError = {
+        message: apiErrorMessage(text, `上传失败（HTTP ${res.status}）`),
+        status: res.status,
+      };
+      onError?.(err);
+      return undefined;
+    }
+    return (await res.json()) as SkillImportResult;
+  } catch (err) {
+    onError?.({ message: err instanceof Error ? err.message : String(err) });
+    return undefined;
+  }
+}
+
+/** 手写新建技能：frontmatter 由服务端按 name/description 生成 */
+export function createSkill(
+  body: { name: string; description: string; content: string; overwrite?: boolean },
+  onError?: OnError,
+) {
+  return request<SkillImportResult>("/skills/create", { method: "POST", body: JSON.stringify(body) }, onError);
+}
+
+export function getSkillDetail(name: string, onError?: OnError) {
+  return request<SkillDetail>(`/skills/${encodeURIComponent(name)}/detail`, undefined, onError);
+}
+
+/** 只改 SKILL.md 正文，references/scripts 等附件保持原样 */
+export function updateSkillContent(name: string, content: string, onError?: OnError) {
+  return request<{ ok: boolean; name: string }>(
+    `/skills/${encodeURIComponent(name)}/content`,
+    { method: "PUT", body: JSON.stringify({ content }) },
+    onError,
+  );
 }
 
 // -------------------- Skill Factory：从诊断会话沉淀技能 --------------------
