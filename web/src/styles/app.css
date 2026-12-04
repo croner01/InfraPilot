@@ -4565,4 +4565,11 @@ body {
 .composer__files-error {
   font-size: 12px;
   color: var(--danger);
+  /* 上游错误正文偶尔会很长（网关整页 HTML 那种）：给个上限，别把输入区挤出屏幕 */
+  display: block;
+  flex-basis: 100%;
+  max-height: 54px;
+  overflow-y: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }

@@ -67,7 +67,10 @@ async function request<T>(path: string, options?: RequestInit, onError?: OnError
       if (res.status === 401) clearAuthToken();
       const text = await res.text().catch(() => "");
       // 只展示解析出来的原因，别把 {"error": "..."} 整包贴进 toast
-      const err: ApiError = { message: `${res.status}: ${apiErrorMessage(text)}`, status: res.status };
+      const err: ApiError = {
+        message: `${res.status}: ${apiErrorMessage(text, "请求失败", res.status)}`,
+        status: res.status,
+      };
       onError?.(err);
       return undefined;
     }
@@ -233,7 +236,7 @@ export async function uploadAttachments(
     });
     if (!res.ok) {
       const text = await res.text().catch(() => "");
-      throw new Error(apiErrorMessage(text, `上传失败（HTTP ${res.status}）`));
+      throw new Error(apiErrorMessage(text, `上传失败（HTTP ${res.status}）`, res.status));
     }
     return (await res.json()) as AttachmentUploadResult;
   } catch (err) {
@@ -1047,7 +1050,7 @@ export async function uploadSkillPackage(
     if (!res.ok) {
       const text = await res.text().catch(() => "");
       const err: ApiError = {
-        message: apiErrorMessage(text, `上传失败（HTTP ${res.status}）`),
+        message: apiErrorMessage(text, `上传失败（HTTP ${res.status}）`, res.status),
         status: res.status,
       };
       onError?.(err);

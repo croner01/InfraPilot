@@ -197,3 +197,26 @@ test('本地技能页上传 zip，详情能看文件树，卸载后清理干净'
   await card.getByRole('button', { name: '卸载' }).click()
   await expect(page.locator('.skill-package-card', { hasText: skillName })).toHaveCount(0, { timeout: 15_000 })
 })
+
+test('2MB 附件能上传，不被网关拦成 413', async ({ page }) => {
+  await login(page)
+
+  const created = page.waitForResponse(
+    (res) => res.url().includes('/api/sessions') && res.request().method() === 'POST',
+  )
+  await page.getByRole('button', { name: /新建会话/ }).first().click()
+  expect((await created).status()).toBe(200)
+  await expect(page.locator('.composer__input')).toBeVisible({ timeout: 15_000 })
+
+  // nginx 默认 client_max_body_size 是 1MB，2MB 正好越过这条线
+  const payload = Buffer.alloc(2 * 1024 * 1024, 0x41)
+  await page.locator('input[type=file]').setInputFiles({
+    name: 'capture-big.log',
+    mimeType: 'text/plain',
+    buffer: payload,
+  })
+
+  await expect(page.locator('.composer__file')).toContainText('capture-big.log', { timeout: 30_000 })
+  // 上传失败时这里会出现红色原因（历史 bug 是整页 HTML）
+  await expect(page.locator('.composer__files-error')).toHaveCount(0)
+})
