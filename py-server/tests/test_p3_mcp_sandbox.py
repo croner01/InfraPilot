@@ -290,13 +290,14 @@ def test_probe_reports_network_open(monkeypatch):
     async def _fake_execute(tool, args):
         from infrapilot.models import ToolExecutionResult
 
-        return ToolExecutionResult(success=True, stdout="NET-OPEN")
+        return ToolExecutionResult(success=True, stdout="CLUSTER-OPEN\nINTERNET-OPEN")
 
     monkeypatch.setattr(sandbox, "execute", _fake_execute)
     status = asyncio.run(sandbox.probe_isolation())
     # CNI 不执行 NetworkPolicy 时必须如实报 False，不能让人误以为断网了
     assert status["checked"] is True
     assert status["networkBlocked"] is False
+    assert status["internetReachable"] is True
 
 
 def test_probe_reports_network_blocked(monkeypatch):
@@ -306,7 +307,7 @@ def test_probe_reports_network_blocked(monkeypatch):
     async def _fake_execute(tool, args):
         from infrapilot.models import ToolExecutionResult
 
-        return ToolExecutionResult(success=True, stdout="NET-BLOCKED")
+        return ToolExecutionResult(success=True, stdout="CLUSTER-BLOCKED\nINTERNET-BLOCKED")
 
     monkeypatch.setattr(sandbox, "execute", _fake_execute)
     status = asyncio.run(sandbox.probe_isolation())
@@ -341,3 +342,18 @@ def test_sandbox_status_endpoint(client, monkeypatch):
     # 没跑过探针时必须返回 None，而不是假装「已断网」
     assert body["networkBlocked"] in (None, True, False)
     assert "isolationChecked" in body
+
+
+def test_probe_treats_unknown_as_unknown(monkeypatch):
+    """连集群内 Service 的结果拿不到时，只能说"不知道"，不能猜成安全。"""
+    monkeypatch.setenv("INFRAPILOT_SANDBOX_ENABLED", "1")
+    monkeypatch.setenv("INFRAPILOT_SANDBOX_IMAGE", "example/sandbox:1")
+
+    async def _fake_execute(tool, args):
+        from infrapilot.models import ToolExecutionResult
+
+        return ToolExecutionResult(success=True, stdout="CLUSTER-UNKNOWN\nINTERNET-BLOCKED")
+
+    monkeypatch.setattr(sandbox, "execute", _fake_execute)
+    status = asyncio.run(sandbox.probe_isolation())
+    assert status["networkBlocked"] is None

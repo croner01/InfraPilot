@@ -64,14 +64,34 @@ TOOLS: list[ToolDef] = [
 
 # 隔离实测结果：NetworkPolicy 是否真的生效取决于集群 CNI（k3s --docker 环境不生效），
 # 所以不能靠「配置了就假设安全」，要在启动后真跑一次探针，把事实记下来。
-_ISOLATION: dict[str, Any] = {"checked": False, "networkBlocked": None, "checkedAt": None, "error": None}
+_ISOLATION: dict[str, Any] = {
+    "checked": False,
+    "networkBlocked": None,
+    "internetReachable": None,
+    "checkedAt": None,
+    "error": None,
+}
 
-_PROBE_CODE = """import socket
-try:
-    socket.create_connection(("1.1.1.1", 80), timeout=4)
-    print("NET-OPEN")
-except Exception:
-    print("NET-BLOCKED")
+# 探针要区分「策略拦住了」和「这里本来就没出网」：
+# 连 1.1.1.1 失败可能只是集群无外网，连集群内 Service 失败才是策略真的生效。
+# 所以主判据用 in-cluster 的 kubernetes Service（沙箱里既然没有 SA token，
+# 能连上 API 端口本身就说明网络没被拦）。
+_PROBE_CODE = """import os, socket
+
+def probe(host, port, label):
+    try:
+        socket.create_connection((host, port), timeout=4)
+        print(label + "-OPEN")
+    except Exception:
+        print(label + "-BLOCKED")
+
+host = os.environ.get("KUBERNETES_SERVICE_HOST") or ""
+port = int(os.environ.get("KUBERNETES_SERVICE_PORT") or "443")
+if host:
+    probe(host, port, "CLUSTER")
+else:
+    print("CLUSTER-UNKNOWN")
+probe("1.1.1.1", 80, "INTERNET")
 """
 
 _MAX_CODE_BYTES = 64 * 1024
@@ -351,11 +371,18 @@ async def probe_isolation() -> dict[str, Any]:
         return isolation_status()
 
     stdout = result.stdout or ""
-    blocked = "NET-BLOCKED" in stdout
+    # 主判据：集群内 Service 连不上 → 策略生效；连得上 → 策略没被执行。
+    if "CLUSTER-BLOCKED" in stdout:
+        blocked: Optional[bool] = True
+    elif "CLUSTER-OPEN" in stdout:
+        blocked = False
+    else:
+        blocked = None
     _ISOLATION.update(
         {
             "checked": True,
-            "networkBlocked": blocked if ("NET-OPEN" in stdout or blocked) else None,
+            "networkBlocked": blocked,
+            "internetReachable": ("INTERNET-OPEN" in stdout) if "INTERNET-" in stdout else None,
             "checkedAt": now_iso(),
             "error": None if result.success else (result.error or "探针执行失败"),
         }
