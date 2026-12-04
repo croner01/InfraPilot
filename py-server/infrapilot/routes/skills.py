@@ -7,7 +7,7 @@ import time
 from pathlib import Path
 from typing import Any, Optional
 
-from fastapi import APIRouter, Body, HTTPException, Request
+from fastapi import APIRouter, Body, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import Response
 
 from ..skill_installer import (
@@ -17,6 +17,7 @@ from ..skill_installer import (
     list_market,
     uninstall_skill,
 )
+from .. import skill_importer
 from ..skill_packages import skill_store
 from ..skills import drawio
 
@@ -194,6 +195,76 @@ def remove_skill(name: str) -> dict[str, Any]:
         return {"ok": True}
     except Exception as err:  # noqa: BLE001
         raise HTTPException(status_code=400, detail=str(err)) from err
+
+
+# -------------------- 本地技能：上传压缩包 / 手写新建 --------------------
+#
+# 与 /install（GitHub 稀疏克隆）并列的另一条入口：技能来源在用户机器上，
+# 服务端只看得到压缩包本身。安全校验（zip slip / 软链 / 解压膨胀）全在
+# skill_importer 里做，这里只负责收字节、控大小、把错误码翻成 HTTP。
+
+_MAX_UPLOAD_BYTES = 20 * 1024 * 1024
+
+
+@skills_router.post("/upload")
+async def upload_skill_package(
+    file: UploadFile = File(...),
+    overwrite: bool = Form(False),
+) -> dict[str, Any]:
+    """上传 zip 技能包：单个技能或整集合，落盘后下一轮召回即可命中。"""
+    raw = await file.read(_MAX_UPLOAD_BYTES + 1)
+    if len(raw) > _MAX_UPLOAD_BYTES:
+        raise HTTPException(
+            status_code=413,
+            detail=f"压缩包超过 {_MAX_UPLOAD_BYTES // 1024 // 1024}MB 上限：技能包是文本与小脚本，请检查是否夹带了大文件",
+        )
+    try:
+        return skill_importer.import_archive(raw, file.filename or "upload.zip", overwrite=overwrite)
+    except skill_importer.SkillImportError as err:
+        raise HTTPException(status_code=err.status, detail=str(err)) from err
+    except Exception as err:  # noqa: BLE001 - 未预期异常算服务端错误，别伪装成参数错误
+        raise HTTPException(status_code=500, detail=f"导入失败：{err}") from err
+
+
+@skills_router.post("/create")
+def create_local_skill(payload: dict[str, Any] = Body(default={})) -> dict[str, Any]:
+    """手写新建：只需要名字、描述和正文，frontmatter 由服务端生成。"""
+    body = payload or {}
+    try:
+        name = skill_importer.create_skill(
+            str(body.get("name") or ""),
+            str(body.get("description") or ""),
+            str(body.get("content") or ""),
+            overwrite=bool(body.get("overwrite")),
+        )
+        return {"ok": True, "name": name, "names": [name], "collection": False}
+    except skill_importer.SkillImportError as err:
+        raise HTTPException(status_code=err.status, detail=str(err)) from err
+    except Exception as err:  # noqa: BLE001
+        raise HTTPException(status_code=500, detail=f"新建失败：{err}") from err
+
+
+@skills_router.get("/{name}/detail")
+def skill_package_detail(name: str) -> dict[str, Any]:
+    """技能详情：SKILL.md 全文 + 文件清单，供界面预览与排查。"""
+    try:
+        return skill_importer.skill_detail(name)
+    except skill_importer.SkillImportError as err:
+        raise HTTPException(status_code=err.status, detail=str(err)) from err
+    except Exception as err:  # noqa: BLE001
+        raise HTTPException(status_code=500, detail=str(err)) from err
+
+
+@skills_router.put("/{name}/content")
+def update_skill_md(name: str, payload: dict[str, Any] = Body(default={})) -> dict[str, Any]:
+    """改 SKILL.md 正文；references/scripts 等附件不动。"""
+    try:
+        updated = skill_importer.update_skill_content(name, str((payload or {}).get("content") or ""))
+        return {"ok": True, "name": updated}
+    except skill_importer.SkillImportError as err:
+        raise HTTPException(status_code=err.status, detail=str(err)) from err
+    except Exception as err:  # noqa: BLE001
+        raise HTTPException(status_code=500, detail=str(err)) from err
 
 
 # -------------------- Skill Factory（P1，先于 /{name} 之外的动态段注册） --------------------
