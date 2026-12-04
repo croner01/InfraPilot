@@ -3934,6 +3934,20 @@ body {
   overflow-y: auto;
 }
 
+/* 技能清单同样可能很长：限高滚动，描述两行截断避免弹层被撑高 */
+.composer__pop--skills {
+  width: 320px;
+  max-height: 360px;
+  overflow-y: auto;
+}
+
+.composer__pop--skills .composer__option-hint {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
 .composer__pop-group {
   display: flex;
   flex-direction: column;

@@ -4,6 +4,25 @@ import { describe, expect, it, vi } from 'vitest'
 import { ComposerOptions } from './ComposerOptions.js'
 import type { SessionPolicy } from '../../lib/types.js'
 
+const SKILLS = [
+  {
+    name: 'ceph-rbd-108',
+    description: 'Ceph RBD 108 号故障的定位与恢复流程',
+    enabled: true,
+    references: [],
+    scripts: [],
+    assets: [],
+  },
+  {
+    name: 'k8s-inspection',
+    description: '集群日常巡检清单',
+    enabled: true,
+    references: [],
+    scripts: [],
+    assets: [],
+  },
+]
+
 const GROUPS = [
   {
     providerId: 'deepseek',
@@ -22,7 +41,10 @@ function setup(overrides: Partial<Parameters<typeof ComposerOptions>[0]> = {}) {
     modelGroups: GROUPS,
     defaultModel: 'deepseek-v4-flash',
     allowEntries: [],
+    pinnedSkills: [],
+    skillOptions: SKILLS,
     onPolicyChange: vi.fn(),
+    onSkillsChange: vi.fn(),
     onRemoveAllow: vi.fn(),
     onOpenModelSettings: vi.fn(),
     ...overrides,
@@ -105,5 +127,39 @@ describe('ComposerOptions', () => {
 
     expect(props.onPolicyChange).toHaveBeenCalledWith({ taskMode: 'general' })
     expect(screen.queryByRole('dialog', { name: '任务模式' })).not.toBeInTheDocument()
+  })
+  it('shows the skill pill in auto mode and pins a picked skill', async () => {
+    const user = userEvent.setup()
+    const props = setup()
+
+    const pill = screen.getByRole('button', { name: /技能 · 自动/ })
+    await user.click(pill)
+    expect(screen.getByRole('dialog', { name: '指定技能' })).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: /ceph-rbd-108/ }))
+
+    expect(props.onSkillsChange).toHaveBeenCalledWith(['ceph-rbd-108'])
+    // 连点多个时弹层要留着，否则每选一个都得重开
+    expect(screen.getByRole('dialog', { name: '指定技能' })).toBeInTheDocument()
+  })
+
+  it('shows the pinned count and unpins a skill', async () => {
+    const user = userEvent.setup()
+    const props = setup({ pinnedSkills: ['ceph-rbd-108', 'k8s-inspection'] })
+
+    expect(screen.getByRole('button', { name: /技能 · 2 个/ })).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: /技能 · 2 个/ }))
+    await user.click(screen.getByRole('button', { name: /k8s-inspection/ }))
+
+    expect(props.onSkillsChange).toHaveBeenCalledWith(['ceph-rbd-108'])
+  })
+
+  it('clears pinned skills back to automatic matching', async () => {
+    const user = userEvent.setup()
+    const props = setup({ pinnedSkills: ['ceph-rbd-108'] })
+
+    await user.click(screen.getByRole('button', { name: /技能 · 1 个/ }))
+    await user.click(screen.getByRole('button', { name: /清空，改为按消息自动匹配/ }))
+
+    expect(props.onSkillsChange).toHaveBeenCalledWith([])
   })
 })

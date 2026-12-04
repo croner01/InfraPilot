@@ -1,3 +1,5 @@
+import type { TaskMode } from "./types.js";
+
 export interface InvestigationProgress {
   /** 当前阶段标题（与 TRACK_STEPS 同源，保证进度线与里程碑一致） */
   label: string
@@ -29,6 +31,38 @@ export const TRACK_STEPS: TrackStep[] = [
   { key: 'remediate', label: '修复执行', note: '变更操作经审批网关执行并回读验证' },
   { key: 'archive', label: '验证与归档', note: '综合根因分析并沉淀结论至知识库' },
 ]
+
+/**
+ * 通用任务的执行轨：步骤数、键、推进事件与诊断一致，只有文案不同。
+ * 「现象确认 / 证据采集 / 修复执行」描述的是排障动作，用户让它写文档时
+ * 右栏却在说「确认现象」，会让人以为任务被理解成了故障排查。
+ */
+export const GENERAL_TRACK_STEPS: TrackStep[] = [
+  { key: 'intake', label: '理解需求', note: '确认目标、范围与期望的交付形态' },
+  { key: 'collect', label: '收集材料', note: '读取文件 / 查询数据 / 调用工具取证' },
+  { key: 'remediate', label: '生成内容', note: '撰写整理，必要时落盘为文件' },
+  { key: 'archive', label: '交付结果', note: '给出结论与可下载产物' },
+]
+
+/** 按任务模式取步骤文案；未知模式一律按诊断（老行为不变） */
+export function trackSteps(taskMode?: TaskMode | null): TrackStep[] {
+  return taskMode === 'general' ? GENERAL_TRACK_STEPS : TRACK_STEPS
+}
+
+/**
+ * 会话实际生效的任务模式：手动锁定优先，其次信后端判定（resolvedTaskMode）。
+ * 与后端 task_mode.py 的优先级不同——那里决定用哪份提示词，这里只决定右栏文案。
+ */
+export function resolveTrackMode(
+  session?: {
+    policy?: { taskMode?: TaskMode | null } | null;
+    resolvedTaskMode?: string | null;
+  } | null,
+): TaskMode {
+  const manual = session?.policy?.taskMode;
+  if (manual === 'diagnosis' || manual === 'general') return manual;
+  return session?.resolvedTaskMode === 'general' ? 'general' : 'diagnosis';
+}
 
 /** 会话状态 → 阶段键 + 百分比（确定性展示，不做假步数） */
 const PHASE_BY_STATUS: Record<string, { key: TrackStepKey; percent: number }> = {
@@ -69,22 +103,24 @@ const PERCENT_BY_KEY: Record<TrackStepKey, number> = {
 export function progressFromEvents(
   events: Array<{ type: string }>,
   status: string | undefined,
+  taskMode?: TaskMode | null,
 ): InvestigationProgress | null {
-  const byStatus = progressForStatus(status)
-  let index = byStatus ? TRACK_STEPS.findIndex((s) => s.key === byStatus.key) : -1
-  for (let i = TRACK_STEPS.length - 1; i > index; i -= 1) {
-    const types = STEP_EVENT_TYPES[TRACK_STEPS[i].key]
+  const steps = trackSteps(taskMode)
+  const byStatus = progressForStatus(status, taskMode)
+  let index = byStatus ? steps.findIndex((s) => s.key === byStatus.key) : -1
+  for (let i = steps.length - 1; i > index; i -= 1) {
+    const types = STEP_EVENT_TYPES[steps[i].key]
     if (events.some((event) => types.includes(event.type))) {
       index = i
       break
     }
   }
   if (index < 0) return null
-  const key = TRACK_STEPS[index].key
+  const key = steps[index].key
   return {
-    label: TRACK_STEPS[index].label,
+    label: steps[index].label,
     step: index + 1,
-    total: TRACK_STEPS.length,
+    total: steps.length,
     // 状态侧给了更细的百分比（如 reflecting=90%）且阶段一致时沿用
     percent: byStatus && byStatus.key === key ? byStatus.percent : PERCENT_BY_KEY[key],
     key,
@@ -92,15 +128,19 @@ export function progressFromEvents(
 }
 
 /** 按会话状态推导执行阶段进度（与里程碑同源） */
-export function progressForStatus(status: string | undefined): InvestigationProgress | null {
+export function progressForStatus(
+  status: string | undefined,
+  taskMode?: TaskMode | null,
+): InvestigationProgress | null {
+  const steps = trackSteps(taskMode)
   const phase = status ? PHASE_BY_STATUS[status] : undefined
   if (!phase) return null
-  const index = TRACK_STEPS.findIndex((s) => s.key === phase.key)
+  const index = steps.findIndex((s) => s.key === phase.key)
   if (index < 0) return null
   return {
-    label: TRACK_STEPS[index].label,
+    label: steps[index].label,
     step: index + 1,
-    total: TRACK_STEPS.length,
+    total: steps.length,
     percent: phase.percent,
     key: phase.key,
   }

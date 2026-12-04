@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import type { LlmModelGroup, SessionAllowEntry } from "../../lib/api.js";
+import type { LlmModelGroup, SessionAllowEntry, SkillPackageInfo } from "../../lib/api.js";
 import type { ApprovalMode, ExecutionScope, SessionPolicy, TaskMode } from "../../lib/types.js";
 
 /**
@@ -9,9 +9,10 @@ import type { ApprovalMode, ExecutionScope, SessionPolicy, TaskMode } from "../.
  *  - 审批：变更类调用要多少人工确认（confirm / auto / strict）
  *  - 执行：变更类调用是否允许（allow / readonly 锁定）
  *  - 模型：本会话用哪个模型（覆盖系统默认，跟随会话持久化）
+ *  - 技能：本会话显式指定哪些技能（非空则独占本轮选择，不再按消息自动召回）
  */
 
-type PopKey = "mode" | "approval" | "scope" | "model";
+type PopKey = "mode" | "skills" | "approval" | "scope" | "model";
 
 export const MODE_OPTIONS: { id: TaskMode; label: string; hint: string }[] = [
   { id: "auto", label: "自动", hint: "按消息判定：排查故障走诊断协议，写文档/方案走通用协议" },
@@ -70,8 +71,13 @@ export interface ComposerOptionsProps {
   /** 系统设置里的默认模型：会话没选模型时展示它 */
   defaultModel: string;
   allowEntries: SessionAllowEntry[];
+  /** 本会话显式指定的技能（pinnedSkills） */
+  pinnedSkills: string[];
+  /** 已启用的技能清单，由 App 统一拉取后传入，避免每个输入框各拉一次 */
+  skillOptions: SkillPackageInfo[];
   disabled?: boolean;
   onPolicyChange: (patch: Partial<SessionPolicy>) => void;
+  onSkillsChange: (next: string[]) => void;
   onRemoveAllow: (skill: string, tool: string) => void;
   onOpenModelSettings: () => void;
 }
@@ -81,8 +87,11 @@ export function ComposerOptions({
   modelGroups,
   defaultModel,
   allowEntries,
+  pinnedSkills,
+  skillOptions,
   disabled = false,
   onPolicyChange,
+  onSkillsChange,
   onRemoveAllow,
   onOpenModelSettings,
 }: ComposerOptionsProps) {
@@ -102,6 +111,15 @@ export function ComposerOptions({
   const choose = (patch: Partial<SessionPolicy>) => {
     onPolicyChange(patch);
     setOpen(null);
+  };
+
+  // 点选不关弹层：指定技能通常是连点几个，关掉反而要重开
+  const toggleSkill = (name: string) => {
+    onSkillsChange(
+      pinnedSkills.includes(name)
+        ? pinnedSkills.filter((n) => n !== name)
+        : [...pinnedSkills, name],
+    );
   };
 
   return (
@@ -153,6 +171,65 @@ export function ComposerOptions({
             <p className="composer__pop-note">
               自动模式下由后端按消息判定；手动锁定后本会话不再自动切换。
             </p>
+          </div>
+        )}
+      </span>
+
+      <span className="composer__pill-wrap">
+        <button
+          type="button"
+          className={open === "skills" ? "composer__pill composer__pill--open" : "composer__pill"}
+          aria-expanded={open === "skills"}
+          aria-haspopup="dialog"
+          disabled={disabled}
+          title="本会话指定技能：指定后不再按消息自动匹配"
+          onPointerDown={(e) => e.stopPropagation()}
+          onClick={() => toggle("skills")}
+        >
+          <span
+            className="composer__dot"
+            style={{ background: pinnedSkills.length ? "var(--accent-primary)" : "var(--text-tertiary)" }}
+          />
+          技能 · {pinnedSkills.length ? `${pinnedSkills.length} 个` : "自动"}
+          <span className="composer__caret">▾</span>
+        </button>
+        {open === "skills" && (
+          <div
+            className="composer__pop composer__pop--skills"
+            role="dialog"
+            aria-label="指定技能"
+            onPointerDown={(e) => e.stopPropagation()}
+          >
+            <div className="composer__pop-title">本会话指定技能</div>
+            <p className="composer__pop-note">
+              指定后只用这些技能，不再按消息自动匹配；诊断方法论类（always-on）仍会保留，避免绕过安全边界。
+            </p>
+            {skillOptions.length === 0 && (
+              <p className="composer__pop-empty">没有已启用的技能。可先到「技能管理」安装。</p>
+            )}
+            {skillOptions.map((skill) => {
+              const active = pinnedSkills.includes(skill.name);
+              return (
+                <button
+                  key={skill.name}
+                  type="button"
+                  className={active ? "composer__option composer__option--active" : "composer__option"}
+                  aria-pressed={active}
+                  onClick={() => toggleSkill(skill.name)}
+                >
+                  <span className="composer__option-title">
+                    {skill.name}
+                    {active && <span className="composer__option-check">✓</span>}
+                  </span>
+                  <span className="composer__option-hint">{skill.description}</span>
+                </button>
+              );
+            })}
+            {pinnedSkills.length > 0 && (
+              <button type="button" className="composer__pop-foot" onClick={() => onSkillsChange([])}>
+                清空，改为按消息自动匹配
+              </button>
+            )}
           </div>
         )}
       </span>

@@ -8,6 +8,7 @@ import {
   fetchSessionEvents,
   fetchSessionUsage,
   fetchLlmModels,
+  listSkills,
   updateSessionPolicy,
   getSession,
   listSessions,
@@ -25,7 +26,7 @@ import {
   decideApproval,
   wsUrl,
 } from "./lib/api.js";
-import type { LlmModelGroup, OnError, SessionAllowEntry } from "./lib/api.js";
+import type { LlmModelGroup, OnError, SessionAllowEntry, SkillPackageInfo } from "./lib/api.js";
 import { ArtifactsPanel, AuditPanel, CapabilitiesPanel, MetricsPanel, PlanPanel, RemediationPanel } from "./components/panels/SessionPanels.js";
 import { AppGallery, type AppTemplate } from "./components/AppGallery.js";
 import { JumpToLatest } from "./components/conversation/JumpToLatest.js";
@@ -52,7 +53,7 @@ import { Conversation } from "./components/conversation/Conversation.js";
 import { ExecutionTrackPanel } from "./components/conversation/ExecutionTrackPanel.js";
 import { EmptyWorkspace } from "./components/conversation/EmptyWorkspace.js";
 import type { ViewKey } from "./lib/view.js";
-import { progressFromEvents } from "./lib/progress.js";
+import { progressFromEvents, resolveTrackMode } from "./lib/progress.js";
 import { mergeTimeline } from "./lib/timeline.js";
 import { pickApprovalTarget } from "./lib/approval-target.js";
 import {
@@ -151,7 +152,11 @@ export default function App() {
   const running = liveRunning && !sessionStalled;
   const statusMessage = currentSession ? STATUS_MESSAGE[currentSession.status] : undefined;
   // 进度取「事件流 / 会话状态」中更靠后的阶段：事件实时到达，状态可能滞后一轮刷新
-  const sessionProgress = progressFromEvents(events, currentSession?.status);
+  const sessionProgress = progressFromEvents(
+    events,
+    currentSession?.status,
+    resolveTrackMode(currentSession),
+  );
   // 正文跟随最新：贴底时随内容高度自动跟随；用户上滑则暂停并累计新内容条数
   // 计数口径排除流式增量（一个 token 一条事件会把「N 条新内容」冲成几百），只数「块」
   const chatActivity = useMemo(
@@ -456,6 +461,9 @@ export default function App() {
   const [policy, setPolicy] = useState<SessionPolicy>(DEFAULT_SESSION_POLICY);
   const [modelGroups, setModelGroups] = useState<LlmModelGroup[]>([]);
   const [defaultModel, setDefaultModel] = useState("deepseek-v4-flash");
+  // 会话级指定技能：空数组 = 按消息自动匹配
+  const [pinnedSkills, setPinnedSkills] = useState<string[]>([]);
+  const [skillOptions, setSkillOptions] = useState<SkillPackageInfo[]>([]);
 
   const applyAllowlist = useCallback((entries: SessionAllowEntry[]) => {
     setAllowEntries(entries);
@@ -471,6 +479,13 @@ export default function App() {
       if (res) applyAllowlist(res.allowlist);
     });
   }, [currentId, applyAllowlist]);
+
+  // 技能清单只拉一次：输入框的技能弹层与技能选择器共用这份数据
+  useEffect(() => {
+    void listSkills().then((res) => {
+      if (res) setSkillOptions(res.skills.filter((s) => s.enabled));
+    });
+  }, []);
 
   // 可选模型清单：只含已启用 Provider，默认 Provider 排最前
   useEffect(() => {
@@ -488,12 +503,18 @@ export default function App() {
       approvalMode: currentSession?.policy?.approvalMode ?? "confirm",
       scope: currentSession?.policy?.scope ?? "allow",
       model: currentSession?.policy?.model ?? null,
+      // 之前漏了 taskMode：切会话后模式 pill 永远显示「自动」，
+      // 哪怕这个会话已经手动锁成「通用」或「诊断」。
+      taskMode: currentSession?.policy?.taskMode ?? "auto",
     });
+    setPinnedSkills(currentSession?.pinnedSkills ?? []);
   }, [
     currentSession?.id,
     currentSession?.policy?.approvalMode,
     currentSession?.policy?.scope,
     currentSession?.policy?.model,
+    currentSession?.policy?.taskMode,
+    currentSession?.pinnedSkills?.join(","),
   ]);
 
   /** 策略变更：先乐观更新 pill，服务端拒绝（或离线）则回滚，不留下「看起来生效」的假象。 */
@@ -527,6 +548,26 @@ export default function App() {
     } else if (patch.model !== undefined) {
       notify(patch.model ? `本会话模型已切换为 ${patch.model}` : "已恢复跟随系统默认模型", "success");
     }
+  };
+
+  /** 指定 / 取消指定技能：与服务端 pinnedSkills 同步，失败回滚到点击前的选择。 */
+  const handleSkillsChange = async (next: string[]) => {
+    const previous = pinnedSkills;
+    setPinnedSkills(next);
+    if (!currentId) return;
+    const res = await updateSessionPolicy(currentId, { skills: next }, (err) => notify(err.message));
+    if (!res) {
+      setPinnedSkills(previous);
+      return;
+    }
+    setPinnedSkills(res.pinnedSkills);
+    setSessions((prev) => prev.map((s) => (s.id === res.session.id ? res.session : s)));
+    notify(
+      res.pinnedSkills.length
+        ? `本会话已指定 ${res.pinnedSkills.length} 个技能：${res.pinnedSkills.join("、")}`
+        : "已取消指定，恢复按消息自动匹配技能",
+      "success",
+    );
   };
 
   const handleAlwaysAllow = async (skill: string, tool: string) => {
@@ -967,7 +1008,10 @@ export default function App() {
                       modelGroups={modelGroups}
                       defaultModel={defaultModel}
                       allowEntries={allowEntries}
+                      pinnedSkills={pinnedSkills}
+                      skillOptions={skillOptions}
                       onPolicyChange={handlePolicyChange}
+                      onSkillsChange={handleSkillsChange}
                       onRemoveAllow={handleRemoveAllow}
                       onOpenModelSettings={() => {
                         setSettingsSection("llm-providers");

@@ -1,5 +1,12 @@
 import { describe, it, expect } from 'vitest'
-import { progressForStatus, progressFromEvents, TRACK_STEPS } from './progress.js'
+import {
+  GENERAL_TRACK_STEPS,
+  TRACK_STEPS,
+  progressForStatus,
+  progressFromEvents,
+  resolveTrackMode,
+  trackSteps,
+} from './progress.js'
 
 describe('TRACK_STEPS', () => {
   it('uses the 4-step prototype model', () => {
@@ -98,5 +105,51 @@ describe('progressFromEvents', () => {
   it('returns step 1 for a brand new session and null without any signal', () => {
     expect(progressFromEvents([{ type: 'user_message' }], 'intake')?.step).toBe(1)
     expect(progressFromEvents([], undefined)).toBeNull()
+  })
+})
+
+describe('通用任务的执行轨文案', () => {
+  it('通用模式换成交付口径，不再说现象/修复', () => {
+    expect(GENERAL_TRACK_STEPS.map((s) => s.label)).toEqual([
+      '理解需求',
+      '收集材料',
+      '生成内容',
+      '交付结果',
+    ])
+    expect(trackSteps('general')[0].label).toBe('理解需求')
+  })
+
+  it('同一状态在通用模式下用交付口径命名', () => {
+    expect(progressForStatus('intake', 'general')?.label).toBe('理解需求')
+    expect(progressForStatus('executing', 'general')?.label).toBe('收集材料')
+    expect(progressForStatus('completed', 'general')?.label).toBe('交付结果')
+  })
+
+  it('未给模式时保持诊断口径，老行为不变', () => {
+    expect(trackSteps(undefined)[0].label).toBe('现象确认')
+    expect(progressForStatus('executing')?.label).toBe('证据采集')
+  })
+
+  it('事件推进在通用模式下也生效', () => {
+    const p = progressFromEvents(
+      [{ type: 'user_message' }, { type: 'tool_call_result' }],
+      'intake',
+      'general',
+    )
+    expect(p?.label).toBe('收集材料')
+    expect(p?.total).toBe(4)
+  })
+})
+
+describe('resolveTrackMode', () => {
+  it('手动锁定优先于后端判定', () => {
+    expect(resolveTrackMode({ policy: { taskMode: 'diagnosis' }, resolvedTaskMode: 'general' })).toBe('diagnosis')
+    expect(resolveTrackMode({ policy: { taskMode: 'general' }, resolvedTaskMode: 'diagnosis' })).toBe('general')
+  })
+
+  it('auto 时信后端判定，没有任何信号则按诊断', () => {
+    expect(resolveTrackMode({ policy: { taskMode: 'auto' }, resolvedTaskMode: 'general' })).toBe('general')
+    expect(resolveTrackMode({ policy: { taskMode: 'auto' }, resolvedTaskMode: null })).toBe('diagnosis')
+    expect(resolveTrackMode(undefined)).toBe('diagnosis')
   })
 })

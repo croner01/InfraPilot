@@ -1,6 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { AgentSession, Evidence, TimelineEvent } from '../../lib/types.js'
-import { TRACK_STEPS, type InvestigationProgress, type TrackStepKey } from '../../lib/progress.js'
+import {
+  resolveTrackMode,
+  trackSteps,
+  type InvestigationProgress,
+  type TrackStepKey,
+} from '../../lib/progress.js'
 import { Markdown } from '../ui/Markdown.js'
 import { buildThinkingSegments, type ThinkingSegment } from './thinking.js'
 import './execution-track.css'
@@ -201,6 +206,8 @@ function buildMilestones(
   session: AgentSession | undefined,
   progress: InvestigationProgress | null | undefined,
 ): Milestone[] {
+  // 步骤文案跟会话的任务模式走：通用任务不显示「修复执行」这类排障名词
+  const steps = trackSteps(resolveTrackMode(session))
   const has = (type: string) => events.some((e) => e.type === type)
   const firstOf = (types: string[]) => events.find((e) => types.includes(e.type))
   const approved = events.some((e) => e.type === 'approval_decision' && e.payload?.decision === 'approved')
@@ -213,14 +220,14 @@ function buildMilestones(
   }
 
   const activeIdx = progress
-    ? TRACK_STEPS.findIndex((s) => s.key === progress.key)
-    : TRACK_STEPS.findIndex((s) => !reached[s.key])
+    ? steps.findIndex((s) => s.key === progress.key)
+    : steps.findIndex((s) => !reached[s.key])
   const finished =
     session?.status === 'concluded' ||
     session?.status === 'completed' ||
     session?.status === 'closed'
 
-  return TRACK_STEPS.map((step, i) => {
+  return steps.map((step, i) => {
     const evt =
       step.key === 'remediate'
         ? firstOf(['approval_decision', 'remediation_plan'])

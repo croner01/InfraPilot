@@ -150,6 +150,8 @@ export interface AgentSession {
   hypotheses?: Hypothesis[];
   /** 本轮激活的技能（后端 AgentSession.activeSkills） */
   activeSkills?: string[];
+  /** 会话级显式指定的技能：非空时独占本轮选择（后端 AgentSession.pinnedSkills） */
+  pinnedSkills?: string[];
   /** 会话级执行策略（老会话没有该字段，按默认值处理） */
   policy?: SessionPolicy;
   /** 后端自动判定出的任务模式（policy.taskMode 为 auto 时以它为准） */

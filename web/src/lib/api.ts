@@ -1271,8 +1271,16 @@ export function fetchLlmModels(onError?: OnError) {
 }
 
 /** 会话级执行策略：审批力度 / 变更权限 / 模型覆盖 */
-export function updateSessionPolicy(sessionId: string, patch: Partial<SessionPolicy>, onError?: OnError) {
-  return request<{ ok: boolean; policy: SessionPolicy; session: AgentSession }>(
+/** 策略补丁：policy 的四个开关之外，skills 走会话的 pinnedSkills（它不在 SessionPolicy 里） */
+export type SessionPolicyPatch = Partial<SessionPolicy> & { skills?: string[] };
+
+export function updateSessionPolicy(sessionId: string, patch: SessionPolicyPatch, onError?: OnError) {
+  return request<{
+    ok: boolean;
+    policy: SessionPolicy;
+    pinnedSkills: string[];
+    session: AgentSession;
+  }>(
     `/sessions/${encodeURIComponent(sessionId)}/policy`,
     { method: "POST", body: JSON.stringify(patch) },
     onError,
