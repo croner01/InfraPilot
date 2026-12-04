@@ -25,6 +25,7 @@ def test_tool_registry_matches_node_tool_count():
     # 再增至 14：delete_pod（审批型变更工具，重建卡死副本）
     # workspace 3 + documents 2：P1 文件与文档能力（write_text/read_text/list_files、render_docx/render_markdown）
     # sandbox 1：P3 代码沙箱（默认不启用，因此只在注册表里、不在 policy.all_tools() 里）
+    # attachments 2：会话附件读取（list / read），附件按类型抽取后分页给模型
     assert by_skill == {
         "linux": 17,
         "k8s": 14,
@@ -41,8 +42,10 @@ def test_tool_registry_matches_node_tool_count():
         "workspace": 3,
         "documents": 2,
         "sandbox": 1,
+        "attachments": 2,
     }
-    assert len(tools) == 69
+    # 71 = 69 + attachments.list / attachments.read
+    assert len(tools) == 71
 
 
 # -------------------- prom --------------------

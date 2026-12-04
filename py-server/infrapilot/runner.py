@@ -401,6 +401,9 @@ _GENERAL_EXTRA_TOOLS = (
     "workspace__list_files",
     "documents__render_docx",
     "documents__render_markdown",
+    # 用户传了附件就要能读，不能指望词面召回把 attachments.read 顶进来
+    "attachments__list",
+    "attachments__read",
 )
 
 
@@ -413,7 +416,9 @@ def _ensure_general_tools(available: list[ToolDef]) -> list[ToolDef]:
     return [*available, *missing]
 
 
-async def build_initial_history(session_id: str, user_message: str) -> list[dict[str, Any]]:
+async def build_initial_history(
+    session_id: str, user_message: str, attachment_context: str = ""
+) -> list[dict[str, Any]]:
     session = get_session(session_id)
     if session is None:
         raise ValueError("session not found")
@@ -481,7 +486,10 @@ async def build_initial_history(session_id: str, user_message: str) -> list[dict
             "taskMode": mode,
         },
     )
-    return [{"role": "system", "content": system_prompt}, {"role": "user", "content": user_message}]
+    # 附件摘录拼在用户消息里，而不是单开一条 system：它属于这一轮的用户输入，
+    # 放到 system 会让人误以为是平台指令，也让后续轮次的历史语义变模糊。
+    user_content = user_message if not attachment_context else f"{user_message}\n\n{attachment_context}"
+    return [{"role": "system", "content": system_prompt}, {"role": "user", "content": user_content}]
 
 
 # 历史里每类工具结果的字符预算：既要模型看得见要点，又不让单条结果挤爆后续每一轮 prompt。
@@ -498,6 +506,8 @@ _TOOL_RESULT_CHARS: dict[str, int] = {
     "clickhouse.search_logs": 3500,
     "elk.search_logs": 3500,
     "openstack.*": 3000,
+    # 附件分页读取本来就按页取，预算给足一页的量，别让结构化裁剪再切一半
+    "attachments.read": 8000,
 }
 
 
@@ -1178,8 +1188,10 @@ def _store_memory(session_id: str) -> None:
         print(f"[runner] 会话记忆沉淀失败: {err}")
 
 
-async def create_initial_checkpoint(session_id: str, user_message: str) -> AgentCheckpoint:
-    history = await build_initial_history(session_id, user_message)
+async def create_initial_checkpoint(
+    session_id: str, user_message: str, attachment_context: str = ""
+) -> AgentCheckpoint:
+    history = await build_initial_history(session_id, user_message, attachment_context)
     checkpoint = AgentCheckpoint(
         sessionId=session_id, history=history, iteration=0, status="planning", createdAt=now_iso()
     )

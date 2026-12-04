@@ -12,7 +12,7 @@ from typing import Any, Optional
 
 from fastapi import APIRouter, Body, HTTPException, Request
 
-from .. import artifacts, db, demo, knowledge, memory, sessions
+from .. import artifacts, attachments, db, demo, knowledge, memory, sessions
 from ..util import new_id, now_iso
 from ..models import KnowledgeCaseInput
 from ..skill_packages import MAX_SKILLS_PER_TURN, skill_store
@@ -495,26 +495,54 @@ def _is_duplicate_post(session_id: str, message: str) -> bool:
 
 @api_router.post("/sessions/{session_id}/messages")
 async def post_message(session_id: str, payload: dict[str, Any] = Body(default={})) -> dict[str, Any]:
-    message = (payload or {}).get("message")
+    body = payload or {}
+    message = str(body.get("message") or "").strip()
     if sessions.get_session(session_id) is None:
         raise HTTPException(status_code=404, detail="session not found")
-    if not message:
+
+    raw_ids = body.get("attachments") or []
+    if not isinstance(raw_ids, list):
+        raise HTTPException(status_code=400, detail="attachments 必须是附件 id 数组")
+    wanted = [str(i) for i in raw_ids]
+    metas = [m for m in (attachments.get(session_id, i) for i in wanted) if m]
+    if len(metas) != len(set(wanted)):
+        # 附件被别的标签页删掉、或工作区被清空：直接拒绝，别让模型对着不存在的文件分析
+        raise HTTPException(status_code=400, detail="有附件不存在或已被删除，请刷新后重试")
+
+    if not message and not metas:
         raise HTTPException(status_code=400, detail="message required")
 
-    if _is_duplicate_post(session_id, message):
+    # 只传文件不打字也要能发；给一句可读诉求，避免模型面对空消息自由发挥
+    if not message:
+        names = "、".join(m["name"] for m in metas[:3])
+        message = f"请查看我上传的附件：{names}"
+
+    # 幂等键带上附件 id：同一句话配不同附件不是重复提交
+    signature = message if not metas else f"{message}\n#attachments:{','.join(m['id'] for m in metas)}"
+    if _is_duplicate_post(session_id, signature):
         # 幂等：重复提交不再广播 user_message、也不再起新轮次
         return {"accepted": True, "duplicate": True}
 
+    # 摘录在这里同步算：放进后台任务里，解析失败就成了静默失联，用户只会看到转圈
+    try:
+        attachment_context = attachments.build_context(session_id, [m["id"] for m in metas]) if metas else ""
+    except Exception as err:  # noqa: BLE001
+        raise HTTPException(status_code=400, detail=f"附件解析失败：{err}") from err
+
     # 首个问题即会话命名：占位标题按用户消息替换，避免所有会话都叫「新的故障排查会话」
     sessions.maybe_auto_title(session_id, message)
-    sessions.emit_event(session_id, "user_message", {"message": message, "role": "user"})
-    asyncio.create_task(_safe_start_turn(session_id, message))
-    return {"accepted": True}
+    sessions.emit_event(
+        session_id,
+        "user_message",
+        {"message": message, "role": "user", "attachments": attachments.event_payload(metas)},
+    )
+    asyncio.create_task(_safe_start_turn(session_id, message, attachment_context))
+    return {"accepted": True, "attachments": attachments.event_payload(metas)}
 
 
-async def _safe_start_turn(session_id: str, message: str) -> None:
+async def _safe_start_turn(session_id: str, message: str, attachment_context: str = "") -> None:
     try:
-        await start_agent_turn(session_id, message)
+        await start_agent_turn(session_id, message, attachment_context)
     except Exception as err:  # noqa: BLE001
         print(f"[agent error] {err}")
 

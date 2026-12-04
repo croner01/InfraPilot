@@ -90,7 +90,7 @@ async def _run_turn(session_id: str, checkpoint) -> None:
         end_turn(session_id)
 
 
-async def start_agent_turn(session_id: str, user_message: str) -> None:
+async def start_agent_turn(session_id: str, user_message: str, attachment_context: str = "") -> None:
     session = get_session(session_id)
     if session is None:
         raise ValueError("session not found")
@@ -101,10 +101,12 @@ async def start_agent_turn(session_id: str, user_message: str) -> None:
     if lock.locked():
         emit_event(session_id, "turn_queued", {"message": "上一轮仍在执行，本条消息已排队，将在当前轮结束后处理"})
     async with lock:
-        await _start_agent_turn_locked(session_id, user_message)
+        await _start_agent_turn_locked(session_id, user_message, attachment_context)
 
 
-async def _start_agent_turn_locked(session_id: str, user_message: str) -> None:
+async def _start_agent_turn_locked(
+    session_id: str, user_message: str, attachment_context: str = ""
+) -> None:
     session = get_session(session_id)
     if session is None:
         raise ValueError("session not found")
@@ -149,7 +151,8 @@ async def _start_agent_turn_locked(session_id: str, user_message: str) -> None:
                 "taskMode": mode,
             },
         )
-        checkpoint.history.append({"role": "user", "content": user_message})
+        follow_up = user_message if not attachment_context else f"{user_message}\n\n{attachment_context}"
+        checkpoint.history.append({"role": "user", "content": follow_up})
         checkpoint.iteration = 0
         checkpoint.status = "planning"
         save_checkpoint(checkpoint)
@@ -162,7 +165,7 @@ async def _start_agent_turn_locked(session_id: str, user_message: str) -> None:
 
         update_session(session_id, _planning)
     else:
-        checkpoint = await create_initial_checkpoint(session_id, user_message)
+        checkpoint = await create_initial_checkpoint(session_id, user_message, attachment_context)
 
     await _run_turn(session_id, checkpoint)
 

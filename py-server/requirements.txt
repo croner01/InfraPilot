@@ -12,3 +12,8 @@ kubernetes>=28.1
 paramiko>=3.4
 # documents 技能：Markdown → .docx 渲染（纯 Python + lxml，无需 apt 依赖）
 python-docx>=1.1
+# 附件上传：multipart 表单解析（FastAPI 的 UploadFile 依赖它）
+python-multipart>=0.0.9
+# 附件解析：Excel / PDF / 图片元数据
+openpyxl>=3.1
+pypdf>=4.0

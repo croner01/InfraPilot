@@ -26,6 +26,7 @@ _MODULES = {
     "subagent": "infrapilot.skills.subagent",
     "interpreter": "infrapilot.skills.interpreter",
     "workspace": "infrapilot.skills.workspace",
+    "attachments": "infrapilot.skills.attachments",
     "documents": "infrapilot.skills.documents",
     "sandbox": "infrapilot.skills.sandbox",
 }

@@ -23,6 +23,7 @@ from .routes.schedules import schedules_router
 from .routes.mcp import mcp_router
 from .routes.eval import eval_router
 from .routes.artifacts import artifacts_router
+from .routes.attachments import attachments_router
 from .routes.a2a import a2a_router, well_known_router
 from . import auth, scheduler, log_shipper, mcp_registry, skill_packages
 
@@ -129,6 +130,7 @@ app.include_router(schedules_router, prefix="/api/schedules")
 app.include_router(mcp_router, prefix="/api/mcp")
 app.include_router(eval_router, prefix="/api/eval")
 app.include_router(artifacts_router, prefix="/api/artifacts")
+app.include_router(attachments_router, prefix="/api")
 app.include_router(a2a_router, prefix="/api/a2a")
 app.include_router(well_known_router)
 
