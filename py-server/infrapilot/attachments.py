@@ -11,6 +11,7 @@
 
 from __future__ import annotations
 
+import codecs
 import csv
 import hashlib
 import io
@@ -18,21 +19,32 @@ import json
 import mimetypes
 import os
 import re
+import shutil
 import time
+import uuid
 import zipfile
 from pathlib import Path
-from typing import Any, Iterable, Optional
+from typing import Any, BinaryIO, Iterable, Optional
 
 from . import pcap as pcap_mod
 from . import workdir
 
-MAX_FILE_BYTES = 25 * 1024 * 1024  # 单文件 25MB：12MB 抓包、几十页文档都够
-# 单次上传的合计上限。网关（web/nginx.conf）放行 128MB，这里留出 multipart 余量：
-# 不设合计上限的话，8 个 25MB 文件会一起读进内存，一次性把服务打满。
-MAX_TOTAL_BYTES = 100 * 1024 * 1024
+# 单文件 500MB：整包抓包、大日志都能直接传。上限不等于「读进内存」——
+# 上传一律流式落盘（save_stream），解析也按块读，进程内存不随文件大小线性增长。
+MAX_FILE_BYTES = 500 * 1024 * 1024
+# 单次请求的合计上限（一次选多个文件）。网关（web/nginx.conf）放行 1100MB，
+# 这里留出 multipart 余量。
+MAX_TOTAL_BYTES = 1024 * 1024 * 1024
+# 单会话附件总量：50 个 500MB 可以把节点磁盘吃光，按会话封顶
+MAX_SESSION_UPLOAD_BYTES = 2 * 1024 * 1024 * 1024
+# 写盘前要求的最小空闲磁盘，别把节点撑爆
+MIN_FREE_DISK_BYTES = 5 * 1024 * 1024 * 1024
+# CSV 统计行数的扫描上限：500MB 的 CSV 逐行数完要十几秒，超过就报「至少 N 行」
+MAX_CSV_SCAN_ROWS = 1_000_000
 MAX_FILES_PER_SESSION = 50
 EXTRACT_CHARS = 12000  # 单个附件进上下文的字符上限
 UPLOAD_SUBDIR = "uploads"
+_READ_CHUNK = 1024 * 1024
 
 KIND_LABELS = {
     "text": "文本",
@@ -176,53 +188,107 @@ def _decode_text(data: bytes) -> tuple[str, str]:
 # --------------------------------------------------------------------------
 
 
-def _sha256(data: bytes) -> str:
-    return hashlib.sha256(data).hexdigest()
+def human_bytes(n: int) -> str:
+    """给人和模型看的体积：500MB / 1GB，别写成 524288000。"""
+    for unit, step in (("GB", 1024 ** 3), ("MB", 1024 ** 2), ("KB", 1024)):
+        if n >= step:
+            text = f"{n / step:.1f}".rstrip("0").rstrip(".")
+            return f"{text}{unit}"
+    return f"{n}B"
 
 
-def save(session_id: str, filename: str, data: bytes) -> dict[str, Any]:
-    """保存上传文件，返回元数据。同会话内完全相同的文件重复上传直接复用。"""
-    if not data:
-        raise AttachmentError("文件内容为空")
-    if len(data) > MAX_FILE_BYTES:
-        raise AttachmentError(
-            f"文件 {_safe_name(filename)} 有 {len(data) / 1024 / 1024:.1f}MB，"
-            f"超过单文件上限 {MAX_FILE_BYTES // 1024 // 1024}MB"
-        )
+def save_stream(
+    session_id: str,
+    filename: str,
+    stream: BinaryIO,
+    *,
+    limit: int = MAX_FILE_BYTES,
+    over_limit: str = "",
+) -> dict[str, Any]:
+    """流式保存上传文件：边读边写盘、边算 sha256。
 
+    老写法把整个文件读成 bytes 再落盘，25MB 还能凑合，500MB 会直接把这个
+    1Gi 的容器打 OOM。改成按块转写后，内存只占一个块，上限交给磁盘与会话配额。
+    `over_limit` 由调用方给：单文件超限与本次合计超限要说清楚是哪一种。
+    """
+    name = _safe_name(filename)
     rows = _read_index(session_id)
     if len(rows) >= MAX_FILES_PER_SESSION:
         raise AttachmentError(f"本会话附件已达上限 {MAX_FILES_PER_SESSION} 个，请先删除不用的")
 
-    digest = _sha256(data)
-    for row in rows:
-        if row.get("sha256") == digest and row.get("name") == _safe_name(filename):
-            return row
+    used = sum(int(row.get("size") or 0) for row in rows)
+    room = MAX_SESSION_UPLOAD_BYTES - used
+    if room <= 0:
+        raise AttachmentError(
+            f"本会话附件总量已用满 {human_bytes(MAX_SESSION_UPLOAD_BYTES)}，请先删除不用的附件"
+        )
 
-    root = workdir.session_dir(session_id)
+    limit = max(1, min(int(limit), MAX_FILE_BYTES))
+    detail = over_limit or f"文件超过单文件上限 {human_bytes(limit)}"
+
+    root = upload_dir(session_id)
     try:
-        workdir.ensure_capacity(root, len(data))
-    except workdir.WorkspaceError as err:
-        raise AttachmentError(f"会话空间不足：{err}") from err
+        if shutil.disk_usage(root).free < MIN_FREE_DISK_BYTES:
+            raise AttachmentError("服务器磁盘余量不足，暂时无法接收新附件")
+    except OSError:  # 拿不到容量也不该阻断上传，写盘失败会自己报错
+        pass
 
-    name = _safe_name(filename)
-    att_id = digest[:12]
-    stored = f"{att_id}-{name}"
-    path = upload_dir(session_id) / stored
-    path.write_bytes(data)
+    tmp = root / f".upload-{uuid.uuid4().hex}.part"
+    digest = hashlib.sha256()
+    size = 0
+    try:
+        with tmp.open("wb") as out:
+            while True:
+                chunk = stream.read(_READ_CHUNK)
+                if not chunk:
+                    break
+                size += len(chunk)
+                if size > limit:
+                    raise AttachmentError(detail)
+                if size > room:
+                    raise AttachmentError(
+                        f"本会话附件总量超过上限 {human_bytes(MAX_SESSION_UPLOAD_BYTES)}，"
+                        "请先删除不用的附件"
+                    )
+                digest.update(chunk)
+                out.write(chunk)
+
+        if size == 0:
+            raise AttachmentError("文件内容为空")
+
+        sha = digest.hexdigest()
+        for row in rows:
+            if row.get("sha256") == sha and row.get("name") == name:
+                return row
+
+        att_id = sha[:12]
+        stored = f"{att_id}-{name}"
+        path = root / stored
+        os.replace(tmp, path)
+    finally:
+        if tmp.exists():
+            tmp.unlink(missing_ok=True)
+
+    with path.open("rb") as fh:
+        head = fh.read(4096)
 
     meta = {
         "id": att_id,
         "name": name,
         "storedName": stored,
-        "size": len(data),
-        "sha256": digest,
-        "kind": classify(name, data[:4096]),
+        "size": size,
+        "sha256": sha,
+        "kind": classify(name, head),
         "mime": mimetypes.guess_type(name)[0] or "application/octet-stream",
         "createdAt": time.strftime("%Y-%m-%dT%H:%M:%S"),
     }
     _write_index(session_id, [*rows, meta])
     return meta
+
+
+def save(session_id: str, filename: str, data: bytes) -> dict[str, Any]:
+    """按字节保存（供测试与小程序集成）；真实上传走 `save_stream`，不占内存。"""
+    return save_stream(session_id, filename, io.BytesIO(data))
 
 
 def list_for(session_id: str) -> list[dict[str, Any]]:
@@ -293,36 +359,143 @@ def _truncate(text: str, limit: int) -> tuple[str, bool]:
     return text[:limit], True
 
 
+def _detect_encoding(path: Path) -> str:
+    with path.open("rb") as fh:
+        head = fh.read(64 * 1024)
+    return _codec_name(_decode_text(head)[1])
+
+
+def _codec_name(encoding: str) -> str:
+    # `_decode_text` 兜底会返回 "utf-8(replace)"，那不是合法的 codec 名
+    return "utf-8" if encoding.endswith("(replace)") else encoding
+
+
+def _count_lines(path: Path) -> int:
+    """按块数换行：500MB 的文件也只占一个块的内存。"""
+    newlines = 0
+    tail = b""
+    with path.open("rb") as fh:
+        while True:
+            chunk = fh.read(4 * 1024 * 1024)
+            if not chunk:
+                break
+            newlines += chunk.count(b"\n")
+            tail = chunk[-1:]
+    if tail and tail != b"\n":
+        newlines += 1
+    return newlines
+
+
+def _head_text(path: Path, chars: int, encoding: str) -> str:
+    """只读开头一小段就能给出摘录：预览不该为了 6000 字把 500MB 全解码一遍。"""
+    budget = min(max(chars * 6, 64 * 1024), 2 * 1024 * 1024)
+    with path.open("rb") as fh:
+        raw = fh.read(budget)
+    text = raw.decode(encoding, errors="replace") if encoding else _decode_text(raw)[0]
+    return text
+
+
+def _read_text_page(path: Path, offset: int, limit: int) -> tuple[str, int, int]:
+    """按字符偏移读一段文本，峰值内存只等于「窗口 + 一个读块」。
+
+    先流式解码把总字符数数出来，同时把 [offset, offset+limit) 这一段留下；
+    offset 落在行中间时对齐到下一行行首，避免模型读到半行日志。
+    """
+    encoding = _detect_encoding(path)
+    decoder = codecs.getincrementaldecoder(encoding)(errors="replace")
+    window: list[str] = []
+    window_len = 0
+    total = 0
+    started = False
+    start_at = 0
+
+    with path.open("rb") as fh:
+        while True:
+            raw = fh.read(_READ_CHUNK)
+            piece = decoder.decode(raw, final=not raw)
+            if piece:
+                base = total
+                total += len(piece)
+                if not started:
+                    if total <= offset:
+                        if not raw:
+                            break
+                        continue
+                    local = max(0, offset - base)
+                    piece = piece[local:]
+                    if offset > 0:
+                        newline = piece.find("\n")
+                        if newline == -1:
+                            if not raw:
+                                break
+                            continue
+                        start_at = base + local + newline + 1
+                        piece = piece[newline + 1:]
+                    else:
+                        start_at = 0
+                    started = True
+                if window_len < limit:
+                    take = piece[: limit - window_len]
+                    if take:
+                        window.append(take)
+                        window_len += len(take)
+            if not raw:
+                break
+
+    if not started:
+        # offset 已经越过文件末尾：返回空页并把游标指到末尾，别给出会死循环的 offset
+        start_at = total
+    return "".join(window), total, start_at
+
+
 def _extract_text_body(path: Path, limit: int) -> dict[str, Any]:
-    raw = path.read_bytes()
-    text, encoding = _decode_text(raw)
-    lines = text.count("\n") + (1 if text and not text.endswith("\n") else 0)
+    encoding = _detect_encoding(path)
+    text = _head_text(path, limit, encoding)
+    lines = _count_lines(path)
     body, cut = _truncate(text, limit)
     return {
         "summary": f"{KIND_LABELS['text']}，{lines} 行，编码 {encoding}",
         "text": body,
-        "truncated": cut,
+        "truncated": cut or len(text) > len(body),
         "meta": {"lines": lines, "encoding": encoding},
     }
 
 
-def _csv_rows(path: Path, limit: int) -> tuple[list[list[str]], int, str]:
-    raw = path.read_bytes()
-    text, _ = _decode_text(raw)
-    sample = text[:8192]
-    try:
-        dialect = csv.Sniffer().sniff(sample, delimiters=",;\t|")
-        delimiter = dialect.delimiter
-    except csv.Error:
-        delimiter = "\t" if path.suffix.lower() == ".tsv" else ","
-    reader = csv.reader(io.StringIO(text), delimiter=delimiter)
-    rows: list[list[str]] = []
-    total = 0
-    for row in reader:
-        total += 1
-        if len(rows) < limit:
-            rows.append(row)
-    return rows, total, delimiter
+def _csv_rows(
+    path: Path, limit: int, *, count_limit: Optional[int] = None
+) -> tuple[list[list[str]], Optional[int], str]:
+    """流式读 CSV：只留前 `limit` 行，总数扫到 `count_limit` 行为止。
+
+    总数是 Optional：五百万行的文件逐行数完要十几秒，宁可报「至少 N 行」，
+    也不要在工具调用里把 CPU 挂在这儿。
+    count_limit 在函数内取模块常量，默认参数会把值在定义时就绑死、改不动。
+    """
+    cap = MAX_CSV_SCAN_ROWS if count_limit is None else count_limit
+    with path.open("rb") as raw:
+        head = raw.read(8192)
+        raw.seek(0)
+        encoding = _codec_name(_decode_text(head)[1])
+        try:
+            dialect = csv.Sniffer().sniff(head.decode(encoding, errors="replace"), delimiters=",;\t|")
+            delimiter = dialect.delimiter
+        except csv.Error:
+            delimiter = "\t" if path.suffix.lower() == ".tsv" else ","
+
+        wrapper = io.TextIOWrapper(raw, encoding=encoding, errors="replace", newline="")
+        rows: list[list[str]] = []
+        total = 0
+        capped = False
+        try:
+            for row in csv.reader(wrapper, delimiter=delimiter):
+                total += 1
+                if len(rows) < limit:
+                    rows.append(row)
+                elif total >= cap:
+                    capped = True
+                    break
+        finally:
+            wrapper.detach()  # 别让 TextIOWrapper 关掉底层文件
+    return rows, (None if capped else total), delimiter
 
 
 def _rows_to_text(rows: Iterable[Iterable[Any]]) -> str:
@@ -336,10 +509,12 @@ def _extract_csv(path: Path, limit: int) -> dict[str, Any]:
     rows, total, delimiter = _csv_rows(path, limit)
     width = max((len(r) for r in rows), default=0)
     head = rows[0] if rows else []
+    # total 为 None：文件大到没扫完，只能给「至少 N 行」
+    size_note = f"约 {total} 行" if total is not None else f"至少 {len(rows)} 行（文件较大，未统计完整）"
     return {
-        "summary": f"表格（分隔符 {delimiter!r}），约 {total} 行 × {width} 列",
+        "summary": f"表格（分隔符 {delimiter!r}），{size_note} × {width} 列",
         "text": _rows_to_text(rows),
-        "truncated": total > len(rows),
+        "truncated": total is None or total > len(rows),
         "meta": {"rows": total, "columns": width, "header": head, "delimiter": delimiter},
     }
 
@@ -607,7 +782,7 @@ def build_context(
     for idx, meta in enumerate(metas, start=1):
         head = (
             f"## {idx}. {meta['name']}"
-            f"（{KIND_LABELS.get(meta['kind'], meta['kind'])}，{meta['size'] / 1024:.1f}KB，"
+            f"（{KIND_LABELS.get(meta['kind'], meta['kind'])}，{human_bytes(meta['size'])}，"
             f"工作区路径 {UPLOAD_SUBDIR}/{meta['storedName']}）"
         )
         try:
@@ -676,9 +851,15 @@ def read_chunk(
             raw_rows, total, _ = _csv_rows(path, want)
             rows = _rows_to_text(raw_rows).splitlines()
         page = rows[offset : offset + limit]
-        remaining = max(0, total - offset - len(page))
-        if remaining and not note:
-            note = f"还有 {remaining} 行未读，offset 改为 {offset + len(page)} 继续"
+        if total is None:
+            note = note or (
+                f"文件较大，本次只扫到前 {MAX_CSV_SCAN_ROWS} 行，总数未统计；"
+                f"offset 改为 {offset + len(page)} 继续"
+            )
+        else:
+            remaining = max(0, total - offset - len(page))
+            if remaining and not note:
+                note = f"还有 {remaining} 行未读，offset 改为 {offset + len(page)} 继续"
         return {
             "name": meta["name"],
             "kind": meta["kind"],
@@ -714,25 +895,20 @@ def read_chunk(
             "note": "需要逐包排查请用 tshark 导出文本后上传（本服务不做流重组）",
         }
 
-    # 先取全文再切片：extract 的 limit 是「进上下文的预算」，用它来分页会把总量算错
-    result = extract(session_id, meta, limit=max_chars)
-    text = result.get("text") or ""
-
-    # 翻页对齐到行首：按字符硬切会把一行日志劈成两半，模型读到半行容易误判
-    start = offset
-    if start > 0:
-        newline = text.find("\n", start)
-        if newline != -1:
-            start = newline + 1
-    page = text[start : start + limit]
+    # 流式解码到 offset+limit：500MB 的日志按页读也只占几 MB，不再整篇进内存
+    page, total, start = _read_text_page(path, offset, limit)
     end = start + len(page)
+    if not page and offset >= total:
+        note = f"offset {offset} 已到或超过文本末尾（共 {total} 字符）"
+    else:
+        note = "" if end >= total else f"还有 {total - end} 字符未读，offset 改为 {end} 继续"
     return {
         "name": meta["name"],
         "kind": meta["kind"],
         "mode": "text",
         "offset": start,
         "limit": limit,
-        "total": len(text),
+        "total": total,
         "content": page,
-        "note": "" if end >= len(text) else f"还有 {len(text) - end} 字符未读，offset 改为 {end} 继续",
+        "note": note,
     }

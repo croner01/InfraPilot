@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import io
+import shutil
 import socket
 import struct
 
@@ -141,7 +142,7 @@ def test_upload_rejects_empty_file(client: TestClient) -> None:
 
 
 def test_upload_shares_one_budget_across_files(client: TestClient, monkeypatch) -> None:
-    """多文件共享一个总量额度：不能靠「每个都没超 25MB」把内存吃穿。"""
+    """多文件共享一个总量额度：不能靠「每个都没超单文件上限」把磁盘吃穿。"""
     monkeypatch.setattr(attachments, "MAX_TOTAL_BYTES", 1024 * 1024)
     sid = _new_session(client)
 
@@ -169,6 +170,63 @@ def test_single_file_over_per_file_limit_reports_that_limit(client: TestClient, 
     # 全部失败时路由抛 400，原因沿用单文件上限的原话
     assert res.status_code == 400
     assert "单文件上限 1MB" in res.json()["error"]
+
+
+def test_upload_accepts_three_megabytes(client: TestClient) -> None:
+    """3MB 曾经被工作区配额（单文件 2MB）拦住：附件的上限只在 attachments 里算。"""
+    sid = _new_session(client)
+    payload = b"A" * (3 * 1024 * 1024)
+
+    meta = _upload(client, sid, "capture-small.log", payload)
+
+    assert meta["size"] == len(payload)
+    assert client.get(f"/api/sessions/{sid}/attachments").json()["count"] == 1
+
+
+def test_save_stream_reads_in_bounded_chunks() -> None:
+    """大文件必须按块转写：一次 read() 把 500MB 拿进内存就是 OOM。"""
+    sid = "chunk-probe"
+
+    class _Recorder(io.BytesIO):
+        def __init__(self, data: bytes) -> None:
+            super().__init__(data)
+            self.sizes: list[int] = []
+
+        def read(self, size: int = -1) -> bytes:  # type: ignore[override]
+            self.sizes.append(size)
+            return super().read(size)
+
+    payload = b"x" * (2 * 1024 * 1024 + 10)
+    stream = _Recorder(payload)
+    try:
+        meta = attachments.save_stream(sid, "big.bin", stream)
+        assert meta["size"] == len(payload)
+        assert stream.sizes, "没有读任何内容"
+        assert max(stream.sizes) <= 1024 * 1024
+    finally:
+        shutil.rmtree(workdir.session_dir(sid), ignore_errors=True)
+
+
+def test_session_upload_quota_is_enforced(client: TestClient, monkeypatch) -> None:
+    """单会话封顶：50 个 500MB 的文件不能把节点磁盘吃光。"""
+    monkeypatch.setattr(attachments, "MAX_SESSION_UPLOAD_BYTES", 1024 * 1024)
+    sid = _new_session(client)
+    _upload(client, sid, "a.bin", b"a" * (600 * 1024))
+
+    res = client.post(
+        f"/api/sessions/{sid}/attachments",
+        files=[("files", ("b.bin", b"b" * (600 * 1024), "application/octet-stream"))],
+    )
+    assert res.status_code == 400
+    assert "总量" in res.json()["error"]
+
+
+def test_workspace_quota_ignores_uploads(client: TestClient) -> None:
+    """附件有独立配额：传完之后工作区写入不能被「已用 3MB 超过 50MB」之类误伤。"""
+    sid = _new_session(client)
+    _upload(client, sid, "big.log", b"x" * (3 * 1024 * 1024))
+
+    assert workdir.dir_usage(workdir.session_dir(sid)) == 0
 
 
 # --------------------------------------------------------------------------
@@ -318,6 +376,42 @@ def test_tool_read_rows_paging(client: TestClient) -> None:
         assert res.data["total"] >= 50
         assert "amount" in res.data["content"]
         assert res.data["note"]
+    finally:
+        session_ctx.set_session_id(None)
+
+
+def test_tool_read_text_offset_beyond_end(client: TestClient) -> None:
+    """offset 越过文件末尾时不能给出会死循环的「offset 改为 0」。"""
+    sid = _new_session(client)
+    _upload(client, sid, "short.log", b"a\nb\nc\n")
+
+    session_ctx.set_session_id(sid)
+    try:
+        res = _run(
+            skills.dispatch("attachments", "read", {"name": "short.log", "offset": 9999, "limit": 100})
+        )
+        assert res.success is True
+        assert res.data["content"] == ""
+        assert "末尾" in res.data["note"]
+    finally:
+        session_ctx.set_session_id(None)
+
+
+def test_tool_read_rows_reports_partial_count_for_huge_csv(client: TestClient, monkeypatch) -> None:
+    """超大 CSV 不数完总行数：宁可报「至少 N 行」，也别把工具调用挂十几秒。"""
+    monkeypatch.setattr(attachments, "MAX_CSV_SCAN_ROWS", 5)
+    sid = _new_session(client)
+    body = ("id,v\n" + "\n".join(f"{i},{i}" for i in range(50))).encode()
+    _upload(client, sid, "huge.csv", body)
+
+    session_ctx.set_session_id(sid)
+    try:
+        res = _run(
+            skills.dispatch("attachments", "read", {"name": "huge.csv", "mode": "rows", "limit": 3})
+        )
+        assert res.success is True
+        assert res.data["total"] is None
+        assert "未统计" in res.data["note"]
     finally:
         session_ctx.set_session_id(None)
 

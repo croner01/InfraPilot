@@ -526,9 +526,14 @@ async def post_message(session_id: str, payload: dict[str, Any] = Body(default={
         # 幂等：重复提交不再广播 user_message、也不再起新轮次
         return {"accepted": True, "duplicate": True}
 
-    # 摘录在这里同步算：放进后台任务里，解析失败就成了静默失联，用户只会看到转圈
+    # 摘录要在返回前算完：丢进后台任务里，解析失败就成了静默失联，用户只会看到转圈
     try:
-        attachment_context = attachments.build_context(session_id, [m["id"] for m in metas]) if metas else ""
+        # 解析 500MB 抓包是几秒级的 CPU 活，放线程里算，别把事件循环卡住
+        attachment_context = (
+            await asyncio.to_thread(attachments.build_context, session_id, [m["id"] for m in metas])
+            if metas
+            else ""
+        )
     except Exception as err:  # noqa: BLE001
         raise HTTPException(status_code=400, detail=f"附件解析失败：{err}") from err
 

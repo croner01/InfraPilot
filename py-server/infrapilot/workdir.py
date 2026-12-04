@@ -23,6 +23,10 @@ WORKSPACE_ROOT = (DATA_DIR / "workspace").resolve()
 MAX_FILE_BYTES = 2 * 1024 * 1024  # 单文件 2MB：文档类产出足够，防止误写大文件
 MAX_TOTAL_BYTES = 50 * 1024 * 1024  # 单会话 50MB
 
+# 附件目录不计入工作区配额：它有自己的上限（单文件 500MB / 单会话 2GB，见 attachments.py）。
+# 一起算的话，传一个 500MB 抓包之后所有工具写入都会报「工作区已满」。
+QUOTA_EXEMPT_DIRS = ("uploads",)
+
 _SAFE_ID = re.compile(r"[^A-Za-z0-9._-]")
 
 
@@ -88,12 +92,16 @@ def display_path(path: Path, root: Path | None = None) -> str:
         return str(path)
 
 
-def dir_usage(root: Path) -> int:
+def dir_usage(root: Path, *, exclude: tuple[str, ...] = QUOTA_EXEMPT_DIRS) -> int:
     total = 0
     for item in root.rglob("*"):
         try:
-            if item.is_file():
-                total += item.stat().st_size
+            if not item.is_file():
+                continue
+            parts = item.relative_to(root).parts
+            if parts and parts[0] in exclude:
+                continue
+            total += item.stat().st_size
         except OSError:
             continue
     return total
