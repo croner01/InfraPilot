@@ -15,7 +15,7 @@ import os
 from pathlib import Path
 from typing import Any, Optional
 
-from . import db
+from . import db, workdir
 from .settings import DATA_DIR
 from .util import new_id, now_iso
 
@@ -31,11 +31,13 @@ _MIME_OVERRIDES = {
     ".csv": "text/csv",
     ".log": "text/plain",
     ".txt": "text/plain",
+    ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
 }
 
 
 def allowed_roots() -> list[Path]:
-    return [ARTIFACTS_DIR, DIAGRAMS_DIR, SANDBOX_DIR]
+    # 会话工作区随 workdir 走（单一事实来源），否则 workspace/documents 的产出无法登记成产物
+    return [ARTIFACTS_DIR, DIAGRAMS_DIR, SANDBOX_DIR, workdir.WORKSPACE_ROOT]
 
 
 def _under(path: Path, root: Path) -> bool:
@@ -91,9 +93,12 @@ def register(
     if not resolved.is_file():
         return None
     existing = db.get_artifact_by_path(session_id, str(resolved))
-    if existing:
-        return public_artifact(existing)
     data = resolved.read_bytes()
+    if existing:
+        # 同名文件被重写（典型：报告改了再导一次）：体积/摘要变了就换一条，否则产物列表会显示旧大小
+        if int(existing.get("size") or -1) == len(data):
+            return public_artifact(existing)
+        db.delete_artifact(existing["id"])
     row = {
         "id": new_id(),
         "session_id": session_id,

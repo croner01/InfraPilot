@@ -26,6 +26,8 @@ _MODULES = {
     "skills": "infrapilot.skills.packages",
     "subagent": "infrapilot.skills.subagent",
     "interpreter": "infrapilot.skills.interpreter",
+    "workspace": "infrapilot.skills.workspace",
+    "documents": "infrapilot.skills.documents",
 }
 
 _Executor = Callable[[str, dict[str, Any]], Awaitable[ToolExecutionResult]]

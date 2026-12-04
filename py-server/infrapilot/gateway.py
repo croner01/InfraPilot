@@ -8,7 +8,7 @@ from __future__ import annotations
 import json
 import time
 
-from . import artifacts, db, skills, tool_cache
+from . import artifacts, db, session_ctx, skills, tool_cache
 from .redact import redact, redact_value
 from .args_hash import compute_args_hash
 from .models import PendingToolCall, ToolExecutionResult
@@ -115,6 +115,9 @@ async def execute_tool_call(
             _write_audit(pending, session_id, caller_agent, approved_by, reused, started_at)
             return reused
 
+    # 文件类工具要知道「自己是哪个会话的」才能落到对应工作区。
+    # execute(tool, args) 的签名不带 session，用 ContextVar 传递；asyncio 任务间天然隔离。
+    session_ctx.set_session_id(session_id)
     result = await skills.dispatch(pending.skill, pending.tool, pending.args)
     # 统一脱敏出口：skill 各自脱敏参差不齐，这里兜住全部下游（历史/审计/前端）
     result = _redact_result(result)

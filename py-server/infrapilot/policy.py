@@ -26,6 +26,18 @@ def find_tool(skill: str, tool: str) -> Optional[ToolDef]:
     return next((t for t in ALL_TOOLS if t.skill == skill and t.name == tool), None)
 
 
+_MUTATING_LEVELS = ("medium", "high", "critical")
+
+
+def is_mutating(definition: Optional[ToolDef]) -> bool:
+    """该工具是否会改变状态。未声明 `mutating` 时按风险等级推导，保证既有工具行为不变。"""
+    if definition is None:
+        return True  # 未注册的工具一律当变更类，交给审批链路拒绝
+    if definition.mutating is not None:
+        return definition.mutating
+    return definition.risk in _MUTATING_LEVELS
+
+
 def violates_global_deny(args_string: str) -> bool:
     return any(p.search(args_string) for p in GLOBAL_DENY_PATTERNS)
 

@@ -23,6 +23,7 @@ def test_tool_registry_matches_node_tool_count():
     # linux 5 + agentTools 11 = 16，再增至 17：inspect_files（跨主机宿主路径指纹差分）
     # k8s 由 11 增至 13：list_clusters（远端多集群）+ get_pod_logs（Pod 日志走 K8s API，不依赖 kubectl）
     # 再增至 14：delete_pod（审批型变更工具，重建卡死副本）
+    # workspace 3 + documents 2：P1 文件与文档能力（write_text/read_text/list_files、render_docx/render_markdown）
     assert by_skill == {
         "linux": 17,
         "k8s": 14,
@@ -36,8 +37,10 @@ def test_tool_registry_matches_node_tool_count():
         "skills": 2,
         "subagent": 1,
         "interpreter": 1,
+        "workspace": 3,
+        "documents": 2,
     }
-    assert len(tools) == 63
+    assert len(tools) == 68
 
 
 # -------------------- prom --------------------

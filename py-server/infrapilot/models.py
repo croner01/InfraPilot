@@ -67,6 +67,10 @@ class ToolDef(Base):
     skill: str
     description: str
     risk: RiskLevel
+    # 是否会改变外部状态（写文件、发请求…）。未显式声明时按 risk 推导：medium 及以上视为变更类。
+    # 之所以单独一个字段：写文件是 low 风险（不值得每次人工审批），但在「只读锁定」下必须拦住 ——
+    # 只按 risk.level 判断会把 low 风险的写工具放行。
+    mutating: Optional[bool] = None
     parameters: dict[str, Any] = Field(default_factory=lambda: {"type": "object", "properties": {}})
 
 

@@ -40,7 +40,7 @@ from .models import (
 )
 from .plan import extract_counter_evidence, extract_hypotheses, extract_plan, extract_rca, extract_remediation
 from .tool_summary import summarize_evidence
-from .policy import ALL_TOOLS, classify_risk, render_diff_preview
+from .policy import ALL_TOOLS, classify_risk, find_tool, is_mutating, render_diff_preview
 from .prompts import build_skill_context, build_system_prompt
 from .sessions import (
     RUNNING_STATUSES,
@@ -395,6 +395,24 @@ def build_recovered_context(session: AgentSession) -> str:
     return "\n".join(parts)
 
 
+_GENERAL_EXTRA_TOOLS = (
+    "workspace__write_text",
+    "workspace__read_text",
+    "workspace__list_files",
+    "documents__render_docx",
+    "documents__render_markdown",
+)
+
+
+def _ensure_general_tools(available: list[ToolDef]) -> list[ToolDef]:
+    """通用任务补齐文件/文档类工具：召回是词面相似度，导出一类诉求容易漏。"""
+    have = {f"{t.skill}__{t.name}" for t in available}
+    missing = [
+        t for t in ALL_TOOLS if f"{t.skill}__{t.name}" in _GENERAL_EXTRA_TOOLS and f"{t.skill}__{t.name}" not in have
+    ]
+    return [*available, *missing]
+
+
 async def build_initial_history(session_id: str, user_message: str) -> list[dict[str, Any]]:
     session = get_session(session_id)
     if session is None:
@@ -409,6 +427,10 @@ async def build_initial_history(session_id: str, user_message: str) -> list[dict
     memory_context = memory.build_memory_context(recall_query)
     # 任务模式先定：它同时决定用哪套提示词、要不要挂诊断方法论技能
     mode = task_mode.resolve(session, user_message)
+    # 通用任务里「导出成文件」是明确诉求，但召回是按词面相似度走的，
+    # 一句「整理成 Word」未必能把 write_text/render_docx 顶进前 16 —— 这里确定性补齐。
+    if mode == "general":
+        available_tools = _ensure_general_tools(available_tools)
     # 子 Agent / 调用方预置的 activeSkills 视为「显式指定」：否则会被自动召回覆盖掉
     pinned = list(session.activeSkills or [])
     selected_skills = skill_packages.select_skills_for_turn(
@@ -979,8 +1001,11 @@ async def run_agent_step(
 
             risk = classify_risk(skill, tool, args)
             policy = session_policy(session)
-            # 只读锁定：变更类调用不经审批直接拒绝（生产巡检安全模式）
-            locked = policy["scope"] == "readonly" and risk.level not in ("readonly", "low")
+            # 只读锁定：变更类调用不经审批直接拒绝（生产巡检安全模式）。
+            # 判定必须看 mutating 而不是 risk.level —— 写文件是 low 风险，但它在只读锁定下同样不允许。
+            locked = policy["scope"] == "readonly" and (
+                risk.level != "readonly" or is_mutating(find_tool(skill, tool))
+            )
             # 严格模式：连只读调用也要人工确认
             if policy["approvalMode"] == "strict" and not risk.requiresApproval and not locked:
                 risk = risk.model_copy(
