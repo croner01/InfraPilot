@@ -25,8 +25,10 @@ metadata:
   name: infrapilot-sandbox
   namespace: infrapilot
 rules:
+  # jobs/status 必须单独授：客户端读 Job 进度走的是 status 子资源，
+  # 只给 jobs 会在 create 之后卡在 403（实测踩过）
   - apiGroups: ["batch"]
-    resources: ["jobs"]
+    resources: ["jobs", "jobs/status"]
     verbs: ["create", "get", "list", "watch", "delete"]
   - apiGroups: [""]
     resources: ["configmaps"]

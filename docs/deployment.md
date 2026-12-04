@@ -315,7 +315,9 @@ kubectl rollout undo deployment/infrapilot-server -n infrapilot
 - 代码走 ConfigMap 注入到 `/work`，根文件系统只读，可写目录只有 `/tmp` 的 emptyDir；
 - `automountServiceAccountToken: false`：容器内拿不到任何集群凭据；
 - CPU/内存有 limit，`activeDeadlineSeconds` 卡执行时长，`backoffLimit: 0` 不重试；
-- 配套 `sandbox-netpol.yaml` 拒绝沙箱 Pod 的所有出网（需要 CNI 支持 NetworkPolicy）；
+- 配套 `sandbox-netpol.yaml` 拒绝沙箱 Pod 的所有出网。**是否真的生效取决于 CNI**：
+  k3s 用 `--docker`（dockershim）时 NetworkPolicy 不执行，实测沙箱仍能连外网；
+  具备策略执行能力的 CNI（calico/cilium、k3s 默认 flannel+kube-router）才会真正断网；
 - 执行完立刻删除 Job 与 ConfigMap，输出以日志形式回收到会话工作区。
 
 开启步骤：
@@ -330,6 +332,11 @@ kubectl set env deployment/infrapilot-server -n infrapilot \
   INFRAPILOT_SANDBOX_ENABLED=1 \
   INFRAPILOT_SANDBOX_IMAGE=hub.ecns.io/infrapilot/server:v3.4.0
 ```
+
+确认隔离是否生效：`curl http://<server>/api/sandbox/status`。服务启动后会自动跑一次探针
+（在沙箱里尝试连外网），`networkBlocked=true` 才算真断网；`false` 表示当前 CNI 没执行策略，
+启动日志里也会打一条警告。此时沙箱的安全边界仍有「无 SA token + 非 root + 只读根盘 +
+资源与时长上限 + 强制审批」，但**不要**把不可信代码交给它。
 
 关闭：把 `INFRAPILOT_SANDBOX_ENABLED` 设为 `0`。关闭时 `sandbox.run` 不会出现在工具面里
 （模型看不到，也就不会反复去调一个必然失败的工具）。

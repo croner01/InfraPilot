@@ -621,3 +621,25 @@ async def get_topology(request: Request) -> dict[str, Any]:
         return await topology_mod.discover(namespace, int(limit) if limit and limit.isdigit() else 200)
     except Exception as err:  # noqa: BLE001
         raise HTTPException(status_code=500, detail=f"拓扑发现失败: {err}") from err
+
+
+@api_router.get("/sandbox/status")
+def sandbox_status() -> dict[str, Any]:
+    """代码沙箱的运行状态与隔离实测结果。
+
+    前端/运维用它回答「沙箱开着吗、真的断网吗」——不能只看配置，
+    NetworkPolicy 写了但 CNI 不执行的情况是真实存在的。
+    """
+    from .skills import sandbox as sandbox_skill
+
+    isolation = sandbox_skill.isolation_status()
+    return {
+        "enabled": sandbox_skill.is_enabled(),
+        "image": sandbox_skill._image() or None,
+        "namespace": sandbox_skill._namespace(),
+        "limits": dict(zip(("cpu", "memory"), sandbox_skill._limits())),
+        "networkBlocked": isolation.get("networkBlocked"),
+        "isolationChecked": isolation.get("checked"),
+        "isolationCheckedAt": isolation.get("checkedAt"),
+        "isolationError": isolation.get("error"),
+    }

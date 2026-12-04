@@ -278,3 +278,39 @@ def test_mcp_server_accepts_token_without_audience(monkeypatch):
     _wire_secret(monkeypatch)
     legacy = pyjwt.encode({"sub": "legacy-client"}, _SECRET, algorithm="HS256")
     assert mcp_server.verify_bearer(legacy) is not None
+
+
+def test_probe_reports_network_open(monkeypatch):
+    monkeypatch.setenv("INFRAPILOT_SANDBOX_ENABLED", "1")
+    monkeypatch.setenv("INFRAPILOT_SANDBOX_IMAGE", "example/sandbox:1")
+
+    async def _fake_execute(tool, args):
+        from infrapilot.models import ToolExecutionResult
+
+        return ToolExecutionResult(success=True, stdout="NET-OPEN")
+
+    monkeypatch.setattr(sandbox, "execute", _fake_execute)
+    status = asyncio.run(sandbox.probe_isolation())
+    # CNI 不执行 NetworkPolicy 时必须如实报 False，不能让人误以为断网了
+    assert status["checked"] is True
+    assert status["networkBlocked"] is False
+
+
+def test_probe_reports_network_blocked(monkeypatch):
+    monkeypatch.setenv("INFRAPILOT_SANDBOX_ENABLED", "1")
+    monkeypatch.setenv("INFRAPILOT_SANDBOX_IMAGE", "example/sandbox:1")
+
+    async def _fake_execute(tool, args):
+        from infrapilot.models import ToolExecutionResult
+
+        return ToolExecutionResult(success=True, stdout="NET-BLOCKED")
+
+    monkeypatch.setattr(sandbox, "execute", _fake_execute)
+    status = asyncio.run(sandbox.probe_isolation())
+    assert status["networkBlocked"] is True
+
+
+def test_probe_skipped_when_disabled(monkeypatch):
+    monkeypatch.delenv("INFRAPILOT_SANDBOX_ENABLED", raising=False)
+    status = asyncio.run(sandbox.probe_isolation())
+    assert status["checked"] is False

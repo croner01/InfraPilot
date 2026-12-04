@@ -67,6 +67,27 @@ async def lifespan(app: FastAPI):
                 print(f"[main] MCP {item['name']} 发现失败: {item['lastError']}")
     except Exception as err:  # noqa: BLE001 - MCP 不可用不影响内置能力
         print(f"[main] MCP 工具发现失败: {err}")
+    # 沙箱隔离实测：NetworkPolicy 是否被执行取决于 CNI，启动后真跑一次才知道。
+    # 放后台跑，避免拖慢启动；测出来不能出网才敢在文档里写「断网」。
+    try:
+        from .skills import sandbox as _sandbox
+
+        if _sandbox.is_enabled():
+            async def _probe_sandbox_isolation() -> None:
+                status = await _sandbox.probe_isolation()
+                if status.get("networkBlocked") is True:
+                    print("[main] 沙箱网络隔离生效：外网连接被拒绝")
+                elif status.get("networkBlocked") is False:
+                    print(
+                        "[main] 警告：沙箱可以访问外网（所在集群 CNI 未执行 NetworkPolicy）。"
+                        "沙箱仍无集群凭据且资源受限，但请勿把不可信代码交给它执行。"
+                    )
+                else:
+                    print(f"[main] 沙箱隔离状态未知: {status.get('error')}")
+
+            asyncio.create_task(_probe_sandbox_isolation())
+    except Exception as err:  # noqa: BLE001 - 探针失败不影响启动
+        print(f"[main] 沙箱隔离探针启动失败: {err}")
     if log_shipper.enabled():
         # 真实 Pod 日志 -> OpenSearch 采集管道（移植自 Node 版 logShipper）
         await log_shipper.start()

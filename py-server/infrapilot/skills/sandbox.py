@@ -36,8 +36,8 @@ TOOLS: list[ToolDef] = [
         risk="high",
         mutating=True,
         description=(
-            "在隔离的一次性容器里执行 Python 或 Shell 代码（无网络、无集群凭据、有 CPU/内存/时长上限），"
-            "返回 stdout/stderr/退出码，并把完整日志写入会话工作区。"
+            "在隔离的一次性容器里执行 Python 或 Shell 代码（无集群凭据、非 root、只读根盘，"
+            "有 CPU/内存/时长上限），返回 stdout/stderr/退出码，并把完整日志写入会话工作区。"
             "适合：算数据、验证代码片段、跑一个小脚本、生成文件内容。"
             "不适合：访问集群资源（用 k8s/linux 技能）、需要出网下载依赖。"
         ),
@@ -61,6 +61,18 @@ TOOLS: list[ToolDef] = [
         },
     ),
 ]
+
+# 隔离实测结果：NetworkPolicy 是否真的生效取决于集群 CNI（k3s --docker 环境不生效），
+# 所以不能靠「配置了就假设安全」，要在启动后真跑一次探针，把事实记下来。
+_ISOLATION: dict[str, Any] = {"checked": False, "networkBlocked": None, "checkedAt": None, "error": None}
+
+_PROBE_CODE = """import socket
+try:
+    socket.create_connection(("1.1.1.1", 80), timeout=4)
+    print("NET-OPEN")
+except Exception:
+    print("NET-BLOCKED")
+"""
 
 _MAX_CODE_BYTES = 64 * 1024
 _MAX_TIMEOUT = 120
@@ -315,6 +327,40 @@ async def execute(tool: str, args: dict[str, Any]) -> ToolExecutionResult:
         data=data,
         durationMs=int((time.time() - start) * 1000),
     )
+
+
+def isolation_status() -> dict[str, Any]:
+    """启动探针记录的事实：沙箱能不能出网。None 表示还没测过。"""
+    return dict(_ISOLATION)
+
+
+async def probe_isolation() -> dict[str, Any]:
+    """真跑一次沙箱，测「能不能连外网」。只在启用时由启动流程触发一次。
+
+    这是唯一可信的判断方式：NetworkPolicy 写对了不代表 CNI 会执行它。
+    """
+    from ..util import now_iso
+
+    if not is_enabled() or not _image():
+        _ISOLATION.update({"checked": False, "error": "沙箱未启用或未配置镜像"})
+        return isolation_status()
+    try:
+        result = await execute("run", {"code": _PROBE_CODE, "timeout_seconds": 20, "title": "isolation-probe"})
+    except Exception as err:  # noqa: BLE001 - 探针失败不该影响服务
+        _ISOLATION.update({"checked": True, "networkBlocked": None, "checkedAt": now_iso(), "error": str(err)})
+        return isolation_status()
+
+    stdout = result.stdout or ""
+    blocked = "NET-BLOCKED" in stdout
+    _ISOLATION.update(
+        {
+            "checked": True,
+            "networkBlocked": blocked if ("NET-OPEN" in stdout or blocked) else None,
+            "checkedAt": now_iso(),
+            "error": None if result.success else (result.error or "探针执行失败"),
+        }
+    )
+    return isolation_status()
 
 
 def _cleanup_or_ignore(name: str) -> None:
