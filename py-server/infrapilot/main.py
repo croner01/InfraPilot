@@ -65,6 +65,19 @@ async def lifespan(app: FastAPI):
         for item in mcp_servers:
             if item.get("lastError"):
                 print(f"[main] MCP {item['name']} 发现失败: {item['lastError']}")
+        if any(item.get("lastError") for item in mcp_servers):
+            # 启动阶段 uvicorn 还没开始监听，指向本机（自连）或刚起的 sidecar 会连不上，
+            # 这类失败是时序问题而不是配置错误 —— 等端口起来后补一次。
+            async def _retry_mcp() -> None:
+                await asyncio.sleep(5)
+                try:
+                    again = await asyncio.wait_for(mcp_registry.refresh_all(), timeout=20)
+                    ok = sum(int(s.get("toolCount") or 0) for s in again)
+                    print(f"[main] MCP 重试完成，共 {ok} 个工具")
+                except Exception as err:  # noqa: BLE001
+                    print(f"[main] MCP 重试失败: {err}")
+
+            asyncio.create_task(_retry_mcp())
     except Exception as err:  # noqa: BLE001 - MCP 不可用不影响内置能力
         print(f"[main] MCP 工具发现失败: {err}")
     # 沙箱隔离实测：NetworkPolicy 是否被执行取决于 CNI，启动后真跑一次才知道。
