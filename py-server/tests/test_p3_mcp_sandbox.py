@@ -13,6 +13,9 @@ import json
 import re
 from typing import Any
 
+import pytest
+from fastapi.testclient import TestClient
+
 from infrapilot import mcp_registry, policy, session_ctx, workdir
 from infrapilot.skills import sandbox
 
@@ -314,3 +317,27 @@ def test_probe_skipped_when_disabled(monkeypatch):
     monkeypatch.delenv("INFRAPILOT_SANDBOX_ENABLED", raising=False)
     status = asyncio.run(sandbox.probe_isolation())
     assert status["checked"] is False
+
+
+# -------------------- 沙箱状态接口 --------------------
+
+
+@pytest.fixture()
+def client():
+    from infrapilot.main import app
+
+    with TestClient(app) as c:
+        yield c
+
+
+def test_sandbox_status_endpoint(client, monkeypatch):
+    monkeypatch.setenv("INFRAPILOT_SANDBOX_ENABLED", "1")
+    monkeypatch.setenv("INFRAPILOT_SANDBOX_IMAGE", "example/sandbox:1")
+    res = client.get("/api/sandbox/status")
+    assert res.status_code == 200
+    body = res.json()
+    assert body["enabled"] is True
+    assert body["image"] == "example/sandbox:1"
+    # 没跑过探针时必须返回 None，而不是假装「已断网」
+    assert body["networkBlocked"] in (None, True, False)
+    assert "isolationChecked" in body

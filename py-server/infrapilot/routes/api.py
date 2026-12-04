@@ -630,7 +630,7 @@ def sandbox_status() -> dict[str, Any]:
     前端/运维用它回答「沙箱开着吗、真的断网吗」——不能只看配置，
     NetworkPolicy 写了但 CNI 不执行的情况是真实存在的。
     """
-    from .skills import sandbox as sandbox_skill
+    from ..skills import sandbox as sandbox_skill
 
     isolation = sandbox_skill.isolation_status()
     return {
