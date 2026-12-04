@@ -22,6 +22,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import os
 import time
 from typing import Any, Optional
@@ -260,6 +261,46 @@ def _save_log(session_id: Optional[str], title: str, body: str) -> tuple[str, st
         return "", ""
 
 
+def _run_job_blocking(
+    name: str,
+    code: str,
+    script_key: str,
+    language: str,
+    deadline: int,
+    session_id: Optional[str],
+) -> tuple[str, Optional[str], str]:
+    """创建 ConfigMap/Job → 轮询到结束 → 收日志 → 清理。全程同步，由 to_thread 调用。"""
+    from kubernetes import client as k8s_client
+
+    core, batch = _clients()
+    try:
+        core.create_namespaced_config_map(
+            _namespace(),
+            k8s_client.V1ConfigMap(
+                metadata=k8s_client.V1ObjectMeta(name=name, labels={"infrapilot.io/sandbox": "true"}),
+                data={script_key: code},
+            ),
+        )
+        batch.create_namespaced_job(_namespace(), _build_job(name, language, deadline, session_id))
+    except Exception:
+        _cleanup_or_ignore(name)
+        raise
+
+    state, reason = "running", None
+    try:
+        waited = 0.0
+        while waited < deadline + 15:
+            state, reason = _job_state(batch, core, name)
+            if state in ("succeeded", "failed"):
+                break
+            time.sleep(_POLL_INTERVAL)
+            waited += _POLL_INTERVAL
+        logs = _collect_logs(core, name)
+    finally:
+        _cleanup(batch, core, name)
+    return state, reason, logs
+
+
 async def execute(tool: str, args: dict[str, Any]) -> ToolExecutionResult:
     start = time.time()
 
@@ -298,34 +339,15 @@ async def execute(tool: str, args: dict[str, Any]) -> ToolExecutionResult:
     name = f"sbx-{_slug(session_id or 'anon')[:12]}-{int(time.time()) % 100000}"
     script_key = "script.py" if language == "python" else "script.sh"
 
+    # K8s 客户端是同步阻塞的，轮询还要 sleep 到几十秒。直接在协程里跑会把整个事件循环
+    # 卡住 —— 期间健康检查没响应，Pod 会被 liveness 探针重启，执行到一半的沙箱就断了。
+    # 所以粗暴但正确：整段放到线程里跑。
     try:
-        from kubernetes import client as k8s_client
-
-        core, batch = _clients()
-        core.create_namespaced_config_map(
-            _namespace(),
-            k8s_client.V1ConfigMap(
-                metadata=k8s_client.V1ObjectMeta(name=name, labels={"infrapilot.io/sandbox": "true"}),
-                data={script_key: code},
-            ),
+        state, reason, logs = await asyncio.to_thread(
+            _run_job_blocking, name, code, script_key, language, deadline, session_id
         )
-        batch.create_namespaced_job(_namespace(), _build_job(name, language, deadline, session_id))
     except Exception as err:  # noqa: BLE001 - 创建失败通常是没有 RBAC 或镜像拉不到
-        _cleanup_or_ignore(name)
         return _fail(f"沙箱启动失败: {err}")
-
-    state, reason = "running", None
-    try:
-        waited = 0.0
-        while waited < deadline + 15:
-            state, reason = _job_state(batch, core, name)
-            if state in ("succeeded", "failed"):
-                break
-            time.sleep(_POLL_INTERVAL)
-            waited += _POLL_INTERVAL
-        logs = _collect_logs(core, name)
-    finally:
-        _cleanup(batch, core, name)
 
     rel_path, abs_path = _save_log(session_id, title, logs)
     success = state == "succeeded"
