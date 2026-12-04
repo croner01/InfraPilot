@@ -2,6 +2,8 @@ import { useEffect, useRef, useState } from 'react'
 import { Markdown } from '../ui/Markdown.js'
 import { copyText } from '../../lib/clipboard.js'
 import { intentForTitle, toolNameFromTitle } from '../../lib/tool-intent.js'
+import { splitArgFields, type ToolResultBlock } from '../../lib/tool-output.js'
+import { CodeBlock } from './CodeBlock.js'
 import type { ThinkKind } from './thinking.js'
 import './process-section.css'
 import './process-digest.css'
@@ -19,6 +21,8 @@ export type ProcessItem = {
   args?: Record<string, unknown>
   /** 工具输出（展开查看：数据/stdout/错误） */
   resultText?: string
+  /** 工具输出分层（输出 / 返回数据 / 错误），有它就优先于 resultText 渲染 */
+  resultBlocks?: ToolResultBlock[]
   /** 工具输出摘要（L1，始终显示一行；原始返回折叠在 L2） */
   resultSummary?: string
   /** 本次真实执行过的 shell 命令（没有执行 shell 时为 undefined，界面不出现该块） */
@@ -134,10 +138,18 @@ export function ToolCallCard({ item }: { item: ProcessItem }) {
   const [copyState, setCopyState] = useState<'idle' | 'copied' | 'failed'>('idle')
   const copyTimer = useRef<number | undefined>(undefined)
   useEffect(() => () => window.clearTimeout(copyTimer.current), [])
-  const argsText = item.args && Object.keys(item.args).length > 0 ? JSON.stringify(item.args, null, 2) : null
+  const argFields = splitArgFields(item.args)
+  const hasArgs = argFields.code.length + argFields.plain.length > 0
   // 只有后端真的执行过 shell 才会带 commands；没有就整块不渲染（不拼「等价命令」）
   const commands = item.commands && item.commands.length > 0 ? item.commands : undefined
-  const hasBody = Boolean(argsText || item.resultText || commands)
+  // 分层失败时（老数据只有 resultText）退化成一整块输出，保证不丢内容
+  const blocks: ToolResultBlock[] =
+    item.resultBlocks && item.resultBlocks.length > 0
+      ? item.resultBlocks
+      : item.resultText
+        ? [{ kind: 'text', label: '输出', text: item.resultText, language: 'text', defaultCollapsed: false }]
+        : []
+  const hasBody = Boolean(hasArgs || blocks.length > 0 || commands)
   const argsInline = summarizeArgs(item.args)
   const name = item.title.replace(/\(\)$/, '')
   const intent = intentForTitle(item.title)
@@ -213,20 +225,49 @@ export function ToolCallCard({ item }: { item: ProcessItem }) {
               <pre className="ui-toolcard__code ui-toolcard__code--command">{commands.join('\n')}</pre>
             </div>
           )}
-          {argsText && (
+          {hasArgs && (
             <div className="ui-toolcard__section">
               <div className="ui-toolcard__section-label">入参</div>
-              <pre className="ui-toolcard__code">{argsText}</pre>
+              <div className="ui-toolcard__stack">
+                {argFields.code.map((field) => (
+                  <CodeBlock
+                    key={field.key}
+                    label={field.key}
+                    text={field.text}
+                    language={field.language}
+                    defaultCollapsed={field.text.split('\n').length > 24}
+                  />
+                ))}
+                {argFields.plain.length > 0 && (
+                  <dl className="ui-toolcard__kv">
+                    {argFields.plain.map((field) => (
+                      <div className="ui-toolcard__kv-row" key={field.key}>
+                        <dt>{field.key}</dt>
+                        <dd>{field.text === '' ? '—' : field.text}</dd>
+                      </div>
+                    ))}
+                  </dl>
+                )}
+              </div>
             </div>
           )}
-          {item.resultText && (
+          {blocks.length > 0 && (
             <div className="ui-toolcard__section">
               <div className="ui-toolcard__section-label">
                 原始返回{item.status === 'fail' ? ' · 执行失败' : ''}
               </div>
-              <pre className={`ui-toolcard__code${item.status === 'fail' ? ' ui-toolcard__code--error' : ''}`}>
-                {item.resultText}
-              </pre>
+              <div className="ui-toolcard__stack">
+                {blocks.map((block, index) => (
+                  <CodeBlock
+                    key={`${block.label}-${index}`}
+                    label={block.label}
+                    text={block.text}
+                    language={block.language}
+                    tone={block.kind === 'error' ? 'error' : undefined}
+                    defaultCollapsed={block.defaultCollapsed}
+                  />
+                ))}
+              </div>
             </div>
           )}
         </div>
@@ -420,6 +461,9 @@ function summarizeArgs(args?: Record<string, unknown>): string | null {
     .map(([key, value]) => {
       if (value === null || value === undefined) return `${key}=null`
       if (typeof value === 'string') {
+        // 多行入参（脚本 / 清单）在标题行只报行数，正文里另起代码块
+        const lines = value.split('\n').length
+        if (lines > 1) return `${key}=…(${lines} 行)`
         const text = value.length > 42 ? `${value.slice(0, 42)}…` : value
         return `${key}="${text}"`
       }

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { summarizeToolResult } from './tool-summary.js'
+import { summarizeToolCall, summarizeToolResult } from './tool-summary.js'
 
 describe('summarizeToolResult', () => {
   it('turns a pod list aggregate into a readable line', () => {
@@ -34,5 +34,47 @@ describe('summarizeToolResult', () => {
   it('returns null for empty payloads', () => {
     expect(summarizeToolResult(null)).toBeNull()
     expect(summarizeToolResult(undefined)).toBeNull()
+  })
+})
+
+describe('summarizeToolCall', () => {
+  it('脚本类返回改用 stdout，而不是只有沙箱 ID 的 data', () => {
+    const result = {
+      stdout: '请求->响应时延 by 服务端口:\n 8070 p50=41ms',
+      data: {
+        ok: true,
+        sandboxId: 'abc',
+        workdir: '/app/data/sandbox/abc',
+        exitCode: 0,
+        timedOut: false,
+        truncated: false,
+        durationMs: 15037,
+        files: [],
+        stderr: '',
+        stdout: '请求->响应时延 by 服务端口:\n 8070 p50=41ms',
+      },
+    }
+    // 之前直接拿 data 摘要，得到的是「返回 10 个字段」这种零信息的一句话
+    const headline = summarizeToolCall(result)?.headline ?? ''
+    expect(headline).not.toContain('个字段')
+    expect(headline).toContain('时延')
+  })
+
+  it('data 里有实质内容时仍然优先 data', () => {
+    const result = { stdout: 'done', data: { summary: { total: 3, running: 3 } } }
+    expect(summarizeToolCall(result)?.headline).toBe('共 3 / 运行中 3')
+  })
+
+  it('stdout 塞在 data 里也能取到', () => {
+    const result = { data: { ok: true, exitCode: 0, stdout: 'line one\nline two' } }
+    expect(summarizeToolCall(result)?.headline).toBe('line one')
+  })
+
+  it('没有 data 时退回 stdout', () => {
+    expect(summarizeToolCall({ stdout: 'only text' })?.headline).toBe('only text')
+  })
+
+  it('空返回仍然是 null', () => {
+    expect(summarizeToolCall(null)).toBeNull()
   })
 })

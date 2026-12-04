@@ -13,7 +13,8 @@ import {
 } from './ProcessSection.js'
 import { StreamStatusLine } from './StreamStatusLine.js'
 import { classifyThinkKind, followupFlags } from './thinking.js'
-import { summarizeToolResult } from '../../lib/tool-summary.js'
+import { buildResultBlocks } from '../../lib/tool-output.js'
+import { summarizeToolCall } from '../../lib/tool-summary.js'
 import './conversation.css'
 
 const PROCESS_TYPES = new Set(['tool_call_start', 'tool_call_result', 'evidence_added', 'evidence_gap_probe'])
@@ -418,28 +419,6 @@ function formatElapsed(ms: number): string {
   return `${minutes} 分 ${seconds} 秒`
 }
 
-/** 截断工具输出，避免超长结果撑爆卡片 */
-function truncate(text: string, max = 2400): string {
-  return text.length > max ? `${text.slice(0, max)}\n…（已截断，完整结果见证据链/审计）` : text
-}
-
-function resultToText(result: any): string | undefined {
-  if (!result) return undefined
-  const parts: string[] = []
-  if (result.error) parts.push(`错误: ${result.error}`)
-  if (result.stdout) parts.push(String(result.stdout))
-  if (result.stderr) parts.push(`stderr: ${result.stderr}`)
-  if (result.data !== undefined && result.data !== null) {
-    try {
-      parts.push(typeof result.data === 'string' ? result.data : JSON.stringify(result.data, null, 2))
-    } catch {
-      parts.push(String(result.data))
-    }
-  }
-  if (parts.length === 0) parts.push(result.success ? '执行成功（无输出）' : '执行失败')
-  return truncate(parts.join('\n'))
-}
-
 function toProcessItem(event: TimelineEvent): ProcessItem {
   const p = event.payload || {}
   switch (event.type) {
@@ -456,7 +435,7 @@ function toProcessItem(event: TimelineEvent): ProcessItem {
       }
     case 'tool_call_result': {
       const ok = Boolean(p.result?.success)
-      const summary = summarizeToolResult(p.result?.data ?? p.result?.stdout)
+      const summary = summarizeToolCall(p.result)
       return {
         key: event.id,
         icon: 'tool',
@@ -466,7 +445,7 @@ function toProcessItem(event: TimelineEvent): ProcessItem {
         durationMs: p.result?.durationMs != null ? Number(p.result.durationMs) : undefined,
         riskLevel: p.risk?.level,
         args: p.args,
-        resultText: resultToText(p.result),
+        resultBlocks: buildResultBlocks(p.result),
         resultSummary: summary?.headline,
         commands:
           Array.isArray(p.result?.commands) && p.result.commands.length > 0

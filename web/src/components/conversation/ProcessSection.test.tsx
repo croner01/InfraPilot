@@ -66,6 +66,46 @@ describe('ToolCallCard', () => {
     expect(screen.getByText('节点 NotReady')).toBeInTheDocument()
   })
 
+  it('renders script args as real multi-line code instead of escaped JSON', async () => {
+    const { container } = render(
+      <ToolCallCard
+        item={{
+          ...item,
+          args: { code: 'import os\n\nprint(os.getcwd())', language: 'python', timeout_ms: 5000 },
+        }}
+      />,
+    )
+    await userEvent.setup().click(screen.getByRole('button', { name: /查看 Pod 状态/ }))
+
+    const script = container.querySelector('.ui-code__pre--python')
+    expect(script?.textContent).toBe('import os\n\nprint(os.getcwd())')
+    // 关键：不再是一整行 `\n` 转义
+    expect(script?.textContent).not.toContain('\\n')
+    expect(container.querySelector('.ui-code__lang')?.textContent).toBe('python')
+    // 普通参数走键值表
+    expect(screen.getByText('timeout_ms')).toBeInTheDocument()
+    expect(screen.getByText('5000')).toBeInTheDocument()
+  })
+
+  it('collapses a long output block and expands it on demand', async () => {
+    const long = Array.from({ length: 40 }, (_, index) => `line ${index}`).join('\n')
+    render(
+      <ToolCallCard
+        item={{
+          ...item,
+          resultBlocks: [{ kind: 'text', label: '输出', text: long, language: 'text', defaultCollapsed: true }],
+        }}
+      />,
+    )
+    await userEvent.setup().click(screen.getByRole('button', { name: /查看 Pod 状态/ }))
+    expect(screen.getByText(/已折叠 26 行/)).toBeInTheDocument()
+    expect(screen.queryByText(/line 39/)).not.toBeInTheDocument()
+
+    await userEvent.setup().click(screen.getByRole('button', { name: '展开代码' }))
+    expect(screen.getByText(/line 39/)).toBeInTheDocument()
+    expect(screen.queryByText(/已折叠/)).not.toBeInTheDocument()
+  })
+
   it('falls back to the raw signature for unknown tools', () => {
     render(<ToolCallCard item={{ ...item, title: 'k8s.some_new_tool()' }} />)
     expect(screen.getByText(/k8s\.some_new_tool/)).toBeInTheDocument()

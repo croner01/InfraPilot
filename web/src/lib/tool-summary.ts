@@ -132,3 +132,29 @@ export function summarizeToolResult(data: unknown): ToolSummary | null {
     facts: keys.slice(0, 3).map((key) => ({ label: key, value: compact(obj[key]) })),
   }
 }
+
+/**
+ * 一次工具调用的 L1 摘要：data 读不出结论时改读 stdout。
+ *
+ * 脚本类调用（interpreter / sandbox）的 `data` 是 `{ok, sandboxId, workdir, exitCode, files…}`
+ * 这种执行壳，按字段数只能得到「返回 10 个字段」——零信息。而真正结论在 `stdout`。
+ * 所以先用 data 按数据形状推摘要，推出「返回 N 个字段」这种兜底时改用 stdout 首行；
+ * data 本身有可读形状（汇总 / 计数 / 时序 / 命中）时仍然以 data 为准。
+ */
+export function summarizeToolCall(result: { data?: unknown; stdout?: unknown } | null | undefined): ToolSummary | null {
+  if (!result) return null
+  const direct = typeof result.stdout === 'string' && result.stdout.trim() ? result.stdout : undefined
+  const nested =
+    result.data && typeof result.data === 'object' && typeof (result.data as { stdout?: unknown }).stdout === 'string'
+      ? ((result.data as { stdout: string }).stdout.trim() ? (result.data as { stdout: string }).stdout : undefined)
+      : undefined
+  const text = direct ?? nested
+
+  const fromData = summarizeToolResult(result.data)
+  const generic = !fromData || fromData.headline === '空对象' || /^返回 \d+ 个字段$/.test(fromData.headline)
+  if (generic && text) {
+    const fromText = summarizeToolResult(text)
+    if (fromText) return fromText
+  }
+  return fromData ?? (text ? summarizeToolResult(text) : null)
+}
