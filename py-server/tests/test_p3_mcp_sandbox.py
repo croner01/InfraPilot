@@ -237,3 +237,44 @@ def test_sandbox_execute_happy_path(monkeypatch, tmp_path):
     assert created["cm"]["script.py"] == "print('hi')"
     assert created["cm_deleted"] and created["job_deleted"]
     assert result.data["output_path"].endswith(".log")
+
+
+# -------------------- MCP Server 鉴权（自签 token 必须能被自己接受） --------------------
+
+_SECRET = "test-secret-0123456789abcdefghijklmn"
+
+
+def _wire_secret(monkeypatch) -> None:
+    monkeypatch.setenv("MCP_JWT_SECRET", _SECRET)
+    monkeypatch.setattr("infrapilot.mcp_server.get_mcp_config", lambda: {"jwtSecret": _SECRET})
+
+
+def test_mcp_server_accepts_own_client_token(monkeypatch):
+    from infrapilot import mcp_client, mcp_server
+
+    _wire_secret(monkeypatch)
+    token = mcp_client._sign_token("initialize")
+    payload = mcp_server.verify_bearer(token)
+    # 客户端签的 token 带 aud=infrapilot-mcp；服务端曾因未指定 audience 直接解不开
+    assert payload is not None
+    assert payload["sub"] == "infrapilot-server"
+
+
+def test_mcp_server_rejects_foreign_audience(monkeypatch):
+    import jwt as pyjwt
+
+    from infrapilot import mcp_server
+
+    _wire_secret(monkeypatch)
+    foreign = pyjwt.encode({"sub": "someone", "aud": "another-service"}, _SECRET, algorithm="HS256")
+    assert mcp_server.verify_bearer(foreign) is None
+
+
+def test_mcp_server_accepts_token_without_audience(monkeypatch):
+    import jwt as pyjwt
+
+    from infrapilot import mcp_server
+
+    _wire_secret(monkeypatch)
+    legacy = pyjwt.encode({"sub": "legacy-client"}, _SECRET, algorithm="HS256")
+    assert mcp_server.verify_bearer(legacy) is not None

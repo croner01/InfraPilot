@@ -34,6 +34,9 @@ SERVER_INFO = {"name": "infrapilot", "version": "0.2.0"}
 SEP = "__"
 
 
+MCP_AUDIENCE = "infrapilot-mcp"
+
+
 def _secret() -> Optional[str]:
     config = get_mcp_config()
     secret = config.get("jwtSecret") or os.environ.get("MCP_JWT_SECRET")
@@ -41,17 +44,28 @@ def _secret() -> Optional[str]:
 
 
 def verify_bearer(token: Optional[str]) -> Optional[dict[str, Any]]:
-    """校验 MCP JWT；未配置 secret 时放开（本地开发），返回调用方身份。"""
+    """校验 MCP JWT；未配置 secret 时放开（本地开发），返回调用方身份。
+
+    `verify_aud=False` 是必须的：本产品客户端签发的 token 带 `aud=infrapilot-mcp`，
+    而 PyJWT 2.10 起「token 有 aud 但 decode 没传 audience」会直接抛 InvalidAudienceError。
+    用默认参数解码等于把自己签的 token 全判无效（自己连自己永远 401）。
+    这里关掉自动校验后手工比对：没带 aud 的（第三方客户端）放行，带了就必须对得上。
+    """
     secret = _secret()
     if not secret:
         return {"sub": "anonymous", "source": "mcp"}
     if not token:
         return None
     try:
-        payload = jwt.decode(token, secret, algorithms=["HS256"])
+        payload = jwt.decode(
+            token, secret, algorithms=["HS256"], options={"verify_aud": False}
+        )
     except jwt.PyJWTError:
         return None
     if not payload.get("sub"):
+        return None
+    aud = payload.get("aud")
+    if aud and aud != MCP_AUDIENCE:
         return None
     payload["source"] = "mcp"
     return payload
